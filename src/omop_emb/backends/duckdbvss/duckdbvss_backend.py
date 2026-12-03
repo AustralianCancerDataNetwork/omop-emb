@@ -328,6 +328,7 @@ class DuckDBVSSEmbeddingBackend(EmbeddingBackend[type[DuckDBVSSEmbeddingTable]])
         k: int = EmbeddingBackend.DEFAULT_K_NEAREST,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         table = self._storage_table(model_record)
+        use_hnsw = isinstance(model_record.index_config, HNSWIndexConfig)
 
         with self.emb_session_factory() as session:
             if isinstance(model_record.index_config, HNSWIndexConfig):
@@ -343,7 +344,7 @@ class DuckDBVSSEmbeddingBackend(EmbeddingBackend[type[DuckDBVSSEmbeddingTable]])
                 k=k,
                 dimensions=model_record.dimensions,
                 concept_filter=concept_filter,
-                exact_scan_if_filtered=isinstance(model_record.index_config, HNSWIndexConfig),
+                use_hnsw=use_hnsw,
             )
 
         results = [

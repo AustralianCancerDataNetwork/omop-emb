@@ -7,7 +7,7 @@ import pytest
 
 from omop_emb.config import BackendType, MetricType
 from omop_emb.interface import EmbeddingReaderInterface, _resolve_k
-from omop_emb.utils.embedding_utils import NearestConceptMatch
+from omop_emb.utils.embedding_utils import NearestConceptMatch, NearestConceptResult
 
 
 def _make_backend() -> Mock:
@@ -206,3 +206,29 @@ class TestGetSimilarConcepts:
 
         assert [m.concept_id for m in result[0]] == [2, 3]
         assert backend.get_nearest_concepts.call_args.kwargs["k"] == 3
+
+
+@pytest.mark.unit
+def test_cdm_enrichment_preserves_search_status(monkeypatch):
+    backend = _make_backend()
+    backend.get_nearest_concepts.return_value = (
+        NearestConceptResult((NearestConceptMatch(concept_id=1, similarity=1.0),), 1, True),
+        NearestConceptResult((), 1, True),
+    )
+    monkeypatch.setattr(
+        "omop_emb.interface.fetch_cdm_concepts_for_filter",
+        lambda **_: {1: Mock(concept_name="Atrial fibrillation")},
+    )
+    interface = EmbeddingReaderInterface(
+        model="test-model:v1",
+        backend=backend,
+        metric_type=MetricType.L2,
+        cdm_session_factory=Mock(),
+    )
+
+    full, empty = interface.get_nearest_concepts(np.ones((2, 2), dtype=np.float32), k=1)
+
+    assert full[0].concept_name == "Atrial fibrillation"
+    assert full.is_complete and full.used_exact_fallback
+    assert empty == ()
+    assert not empty.is_complete and empty.used_exact_fallback

@@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
-from functools import wraps
+from functools import partial, wraps
 from typing import (
     Any,
     Concatenate,
@@ -46,6 +46,7 @@ from omop_emb.utils.embedding_utils import (
     EmbeddingArray,
     EmbeddingConceptFilter,
     NearestConceptMatch,
+    NearestConceptResult,
     as_embedding_array,
 )
 from omop_emb.utils.errors import (
@@ -154,7 +155,7 @@ class EmbeddingStoreReader(Protocol):
         query_embeddings: EmbeddingArray,
         concept_filter: EmbeddingConceptFilter | None = None,
         k: int = ...,
-    ) -> tuple[tuple[NearestConceptMatch, ...], ...]: ...
+    ) -> tuple[NearestConceptResult, ...]: ...
 
     def physical_indexes(self, model_name: str) -> tuple[str, ...]: ...
 
@@ -1068,7 +1069,7 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
         query_embeddings: EmbeddingArray,
         concept_filter: EmbeddingConceptFilter | None = None,
         k: int = DEFAULT_K_NEAREST,
-    ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
+    ) -> tuple[NearestConceptResult, ...]:
         """Find the nearest stored concepts for one or more query vectors.
 
         Parameters
@@ -1089,10 +1090,10 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
 
         Returns
         -------
-        tuple[tuple[NearestConceptMatch, ...], ...]
-            Shape ``(Q, <=K)``. Outer tuple is one entry per query vector;
-            inner tuple contains up to ``k`` matches ordered by similarity
-            descending.
+        tuple[NearestConceptResult, ...]
+            One row per query vector with up to ``k`` matches ordered by
+            descending similarity. Each row reports whether it filled all
+            ``k`` slots and whether pgvector retried it with an exact scan.
 
         Raises
         ------
@@ -1103,12 +1104,16 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
         """
         record = self._registered_record(model_name)
         self._check_query_metric(record, metric_type)
-        return self._get_nearest_concepts_impl(
+        rows = self._get_nearest_concepts_impl(
             model_record=record,
             metric_type=metric_type,
             query_embeddings=as_embedding_array(query_embeddings, record.dimensions),
             concept_filter=concept_filter,
             k=k,
+        )
+        return tuple(
+            row if isinstance(row, NearestConceptResult) else NearestConceptResult(row, k)
+            for row in rows
         )
 
     @abstractmethod
@@ -1375,10 +1380,30 @@ def _backend_class_for(backend_type: BackendType, *, dialect: str) -> type[Embed
         raise UnknownEmbeddingBackendError(f"Unknown backend type {backend_type!r}.")
 
 
+def _backend_factory_for(
+    backend_type: BackendType, database: ResolvedDatabase, configuration: Mapping[str, object]
+) -> Callable[..., EmbeddingBackend]:
+    has_exact_fallback = "exact_fallback" in configuration
+    if has_exact_fallback and backend_type != BackendType.PGVECTOR:
+        raise EmbeddingBackendConfigurationError(
+            f"exact_fallback is not supported by backend '{backend_type.value}'."
+        )
+    backend_cls = _backend_class_for(
+        backend_type, dialect=make_url(database.connection.url).get_backend_name()
+    )
+    if not has_exact_fallback:
+        return backend_cls
+    exact_fallback = configuration["exact_fallback"]
+    if not isinstance(exact_fallback, bool):
+        raise EmbeddingBackendConfigurationError("pgvector exact_fallback must be a boolean.")
+    return partial(backend_cls, exact_fallback=exact_fallback)
+
+
 def _open_writer(
     backend_type: str | BackendType,
     *,
     database: ResolvedDatabase,
+    configuration: Mapping[str, object] | None = None,
 ) -> EmbeddingBackend:
     """Writable backend on database: registry claims registered, registry table ensured.
 
@@ -1387,16 +1412,14 @@ def _open_writer(
     connection has ``dialect='sqlite'``.
     """
     resolved_backend = _parse_backend_type(backend_type)
-    backend_cls = _backend_class_for(
-        resolved_backend, dialect=make_url(database.connection.url).get_backend_name()
-    )
+    backend_factory = _backend_factory_for(resolved_backend, database, configuration or {})
     emb_engine = registry_writer_engine(
         database,
         extensions=_extensions_for(resolved_backend, writable=True),
         connect_args=_connect_args_for(resolved_backend, writable=True),
     )
     logger.info(f"Using {resolved_backend.value} backend with engine: {emb_engine.url}")
-    return backend_cls(emb_engine=emb_engine)
+    return backend_factory(emb_engine=emb_engine)
 
 
 def open_vector_store_writer(resolved: ResolvedVectorStore) -> EmbeddingBackend:
@@ -1406,7 +1429,9 @@ def open_vector_store_writer(resolved: ResolvedVectorStore) -> EmbeddingBackend:
     for a CLI/entry-point boundary; library code should receive an
     ``EmbeddingBackend`` as a parameter instead.
     """
-    return _open_writer(resolved.backend_type, database=resolved.database)
+    return _open_writer(
+        resolved.backend_type, database=resolved.database, configuration=resolved.configuration
+    )
 
 
 def open_vector_store_reader(resolved: ResolvedVectorStore) -> EmbeddingStoreReader:
@@ -1421,9 +1446,7 @@ def open_vector_store_reader(resolved: ResolvedVectorStore) -> EmbeddingStoreRea
     """
     resolved_backend = _parse_backend_type(resolved.backend_type)
     database = resolved.database
-    backend_cls = _backend_class_for(
-        resolved_backend, dialect=make_url(database.connection.url).get_backend_name()
-    )
+    backend_factory = _backend_factory_for(resolved_backend, database, resolved.configuration)
     connect_args = _connect_args_for(resolved_backend, writable=False)
     if resolved_backend == BackendType.DUCKDBVSS:
         # DuckDB rejects read_only=True on :memory: (nothing to protect anyways)
@@ -1440,4 +1463,4 @@ def open_vector_store_reader(resolved: ResolvedVectorStore) -> EmbeddingStoreRea
         extensions=_extensions_for(resolved_backend, writable=False),
         connect_args=connect_args,
     )
-    return backend_cls(emb_engine=emb_engine, writable=False)
+    return backend_factory(emb_engine=emb_engine, writable=False)

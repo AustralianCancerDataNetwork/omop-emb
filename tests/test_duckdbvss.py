@@ -9,7 +9,6 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from oa_configurator import physical_schema_of, qualified
 from sqlalchemy import text
 
 pytest.importorskip(
@@ -18,6 +17,7 @@ pytest.importorskip(
 
 from omop_emb.backends.base_backend import ConceptEmbeddingRecord
 from omop_emb.backends.duckdbvss.duckdbvss_backend import DuckDBVSSEmbeddingBackend
+from omop_emb.backends.duckdbvss.duckdbvss_sql import _build_knn_stmt
 from omop_emb.backends.index_config import FlatIndexConfig, HNSWIndexConfig
 from omop_emb.config import IndexType, MetricType
 from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
@@ -158,20 +158,56 @@ class TestDuckDBVSSHNSWBackend:
         )
         assert results[0][0].concept_id == DIABETES_ID
 
-    def _knn_uses_hnsw_index(
-        self, duckdbvss_backend: DuckDBVSSEmbeddingBackend, *, table_ref: str
-    ) -> bool:
-        """EXPLAIN a KNN query shaped like _build_knn_stmt's real one
-        (ORDER BY array_distance(...) LIMIT k) and report whether DuckDB's
-        planner actually used the HNSW index, rather than trusting that a
-        CREATE INDEX call alone guarantees it's used at query time."""
+    @pytest.mark.parametrize("indexed", [False, True])
+    @pytest.mark.parametrize("filtered", [False, True])
+    def test_equal_distance_uses_lowest_concept_id_at_the_cutoff(
+        self, duckdbvss_backend, indexed, filtered
+    ):
+        backend = duckdbvss_backend
+        backend.register_model(
+            model_name=MODEL_NAME, provider_type=PROVIDER_TYPE, dimensions=EMBEDDING_DIM
+        )
+        backend.upsert_embeddings(
+            model_name=MODEL_NAME,
+            records=CONCEPT_RECORDS[1::-1],
+            embeddings=np.repeat(QUERY_EMBEDDING, 2, axis=0),
+        )
+        if indexed:
+            backend.rebuild_index(model_name=MODEL_NAME, index_config=self.HNSW_CONFIG)
+
+        concept_filter = EmbeddingConceptFilter(domains=("Condition",)) if filtered else None
+        for k, expected in [(2, [1, 2]), (1, [1]), (1, [1])]:
+            (matches,) = backend.get_nearest_concepts(
+                model_name=MODEL_NAME,
+                metric_type=MetricType.L2,
+                query_embeddings=QUERY_EMBEDDING,
+                concept_filter=concept_filter,
+                k=k,
+            )
+            assert [match.concept_id for match in matches] == expected
+            assert matches.is_complete
+            assert not matches.used_exact_fallback
+
+    def _knn_uses_hnsw_index(self, duckdbvss_backend: DuckDBVSSEmbeddingBackend) -> bool:
+        """Check the plan for the actual KNN statement, including the tie-breaker."""
+        record = registered_model(duckdbvss_backend, MODEL_NAME)
+        stmt = _build_knn_stmt(
+            duckdbvss_backend._storage_table(record),
+            [1.0, 0.0],
+            MetricType.L2,
+            k=1,
+            dimensions=EMBEDDING_DIM,
+            use_hnsw=isinstance(record.index_config, HNSWIndexConfig),
+        )
         with duckdbvss_backend.emb_engine.connect() as conn:
             conn.execute(text("SET hnsw_enable_experimental_persistence = true"))
-            plan_rows = conn.execute(
-                text(
-                    f"EXPLAIN SELECT concept_id, array_distance(embedding, [1.0, 0.0]::FLOAT[{EMBEDDING_DIM}]) AS distance FROM {table_ref} ORDER BY distance LIMIT 1"
-                )
-            ).fetchall()
+            compiled = stmt.compile(
+                dialect=conn.dialect,
+                schema_translate_map=conn.get_execution_options().get("schema_translate_map"),
+                render_schema_translate=True,
+            )
+            params = tuple(compiled.params[name] for name in compiled.positiontup or ())
+            plan_rows = conn.exec_driver_sql(f"EXPLAIN {compiled}", params).all()
         return any("HNSW Index:" in row[1] for row in plan_rows)
 
     def test_knn_query_actually_uses_the_hnsw_index(
@@ -181,20 +217,13 @@ class TestDuckDBVSSHNSWBackend:
         HNSW index must be the thing DuckDB's own query planner picks, not
         merely present on the table."""
         self._register_and_upsert(duckdbvss_backend)
-        record = registered_model(duckdbvss_backend, MODEL_NAME)
-        table_ref = qualified(
-            duckdbvss_backend.emb_engine,
-            record.storage_identifier,
-            physical_schema=physical_schema_of(duckdbvss_backend.emb_engine),
-        )
-
-        assert self._knn_uses_hnsw_index(duckdbvss_backend, table_ref=table_ref) is False
+        assert self._knn_uses_hnsw_index(duckdbvss_backend) is False
 
         duckdbvss_backend.rebuild_index(model_name=MODEL_NAME, index_config=self.HNSW_CONFIG)
-        assert self._knn_uses_hnsw_index(duckdbvss_backend, table_ref=table_ref) is True
+        assert self._knn_uses_hnsw_index(duckdbvss_backend) is True
 
         duckdbvss_backend.rebuild_index(model_name=MODEL_NAME, index_config=FlatIndexConfig())
-        assert self._knn_uses_hnsw_index(duckdbvss_backend, table_ref=table_ref) is False
+        assert self._knn_uses_hnsw_index(duckdbvss_backend) is False
 
     def test_filtered_hnsw_query_returns_full_k(self, duckdbvss_backend: DuckDBVSSEmbeddingBackend):
         """Regression guard: DuckDB's built-in vss extension returns too few

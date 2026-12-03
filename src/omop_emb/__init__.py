@@ -41,6 +41,7 @@ from omop_emb.population import (
 from omop_emb.utils.embedding_utils import (
     EmbeddingConceptFilter,
     NearestConceptMatch,
+    NearestConceptResult,
 )
 
 __all__ = [
@@ -60,6 +61,7 @@ __all__ = [
     "IndexType",
     "MetricType",
     "NearestConceptMatch",
+    "NearestConceptResult",
     "PopulationScope",
     "RegistryManager",
     "SQLiteVecEmbeddingBackend",

@@ -20,11 +20,15 @@ from tests.conftest import registered_model
 pytest.importorskip("pgvector", reason="omop-emb[pgvector] not installed: skipping pgvector tests")
 
 import sqlalchemy as sa
-from oa_configurator import Role, physical_schema_of, qualified
+from oa_configurator import ResolvedVectorStore, Role, physical_schema_of, qualified
 from oa_configurator.testing import resolve_with_role_schemas, scoped_test_schema
 from sqlalchemy import event as sa_event
 
-from omop_emb.backends.base_backend import ConceptEmbeddingRecord, _open_writer
+from omop_emb.backends.base_backend import (
+    ConceptEmbeddingRecord,
+    _open_writer,
+    open_vector_store_reader,
+)
 from omop_emb.backends.index_config import FlatIndexConfig, HNSWIndexConfig
 from omop_emb.backends.index_naming import IndexNames
 from omop_emb.backends.pgvector import PGVectorEmbeddingBackend
@@ -294,6 +298,88 @@ class TestPGVectorHNSWBackend:
         assert len(self._hnsw_query(pg_backend, k=1, filtered=True)) == 1
         assert len(self._hnsw_query(pg_backend, k=2, filtered=True)) == 2
 
+    @pytest.mark.parametrize("indexed", [False, True])
+    def test_equal_distance_uses_lowest_concept_id_at_the_cutoff(self, pg_backend, indexed):
+        register_flat(pg_backend)
+        pg_backend.upsert_embeddings(
+            model_name=MODEL_NAME,
+            records=CONCEPT_RECORDS[1::-1],
+            embeddings=np.repeat(QUERY_EMBEDDING, 2, axis=0),
+        )
+        if indexed:
+            pg_backend.rebuild_index(model_name=MODEL_NAME, index_config=self.HNSW_CONFIG)
+
+        for k, expected in [(2, [1, 2]), (1, [1]), (1, [1])]:
+            matches = self._hnsw_query(pg_backend, k=k, filtered=True)
+            assert [match.concept_id for match in matches] == expected
+            assert matches.is_complete
+            assert not matches.used_exact_fallback
+
+    @pytest.mark.parametrize("enable_fallback", [True, False])
+    def test_only_short_filtered_queries_retry_exact_on_read_only_store(
+        self, pg_backend, pg_db, enable_fallback
+    ):
+        if not pg_backend._supports_iterative_scan:
+            pytest.skip("pgvector below 0.8.0")
+
+        register_flat(pg_backend)
+        # A low scan cap runs out in the Drug cluster before reaching Conditions.
+        offsets = np.linspace(0, 1, 256, dtype=np.float32)
+        vectors = np.column_stack((offsets, np.zeros_like(offsets)))
+        vectors[-16:, 0] += 10
+        pg_backend.upsert_embeddings(
+            model_name=MODEL_NAME,
+            records=[
+                ConceptEmbeddingRecord(i, "Drug" if i <= 240 else "Condition", "SNOMED", True, True)
+                for i in range(1, 257)
+            ],
+            embeddings=vectors,
+        )
+        pg_backend.rebuild_index(
+            model_name=MODEL_NAME, index_config=replace(self.HNSW_CONFIG, max_scan_tuples=1)
+        )
+        store = open_vector_store_reader(
+            ResolvedVectorStore(
+                name="fallback-test",
+                backend_type=BackendType.PGVECTOR,
+                database=pg_db.resolved,
+                faiss_cache_dir=None,
+                configuration={} if enable_fallback else {"exact_fallback": False},
+            )
+        )
+        assert isinstance(store, PGVectorEmbeddingBackend)
+
+        @sa_event.listens_for(store.emb_engine, "begin")
+        def favor_index(conn):
+            conn.exec_driver_sql("SET LOCAL enable_seqscan = off")
+
+        try:
+            short, full = store.get_nearest_concepts(
+                model_name=MODEL_NAME,
+                metric_type=MetricType.L2,
+                k=3,
+                query_embeddings=vectors[[0, -1]],
+                concept_filter=EmbeddingConceptFilter(domains=("Condition",)),
+            )
+            (absent,) = store.get_nearest_concepts(
+                model_name=MODEL_NAME,
+                metric_type=MetricType.L2,
+                k=3,
+                query_embeddings=vectors[[0]],
+                concept_filter=EmbeddingConceptFilter(domains=("Missing",)),
+            )
+        finally:
+            store.emb_engine.dispose()
+
+        assert [match.concept_id for match in short] == ([241, 242, 243] if enable_fallback else [])
+        assert short.is_complete is enable_fallback
+        assert short.used_exact_fallback is enable_fallback
+        assert full.is_complete
+        assert not full.used_exact_fallback
+        assert absent == ()
+        assert not absent.is_complete
+        assert absent.used_exact_fallback is enable_fallback
+
     def test_max_scan_tuples_is_set_per_transaction_only_when_configured(
         self, pg_backend: PGVectorEmbeddingBackend
     ):
@@ -337,11 +423,11 @@ class TestPGVectorHNSWBackend:
         with pytest.raises(UnsupportedIndexConfigError, match="no HNSW index"):
             pg_backend.set_hnsw_search_params(model_name=MODEL_NAME, ef_search=64)
 
-    @pytest.mark.parametrize("k,expected_ef_search", [(1, 8), (50, 50), (5000, 1000)])
+    @pytest.mark.parametrize("k,expected_ef_search", [(1, 8), (50, 54), (5000, 1000)])
     def test_without_iterative_scan_ef_search_covers_k(
         self, pg_backend: PGVectorEmbeddingBackend, monkeypatch, k: int, expected_ef_search: int
     ):
-        """On pgvector below 0.8.0, ef_search is max(configured, k) capped at 1000, with no iterative scan."""
+        """Without iterative scan, ef_search covers the extra candidates, capped at 1000."""
         upsert_all(pg_backend)
         pg_backend.rebuild_index(model_name=MODEL_NAME, index_config=self.HNSW_CONFIG)
         monkeypatch.setattr(pg_backend, "_supports_iterative_scan", False)

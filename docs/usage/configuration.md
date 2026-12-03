@@ -76,6 +76,13 @@ faiss_cache_dir = "/data/faiss_cache"
 
 See [oa-configurator's Config Reference](https://AustralianCancerDataNetwork.github.io/oa-configurator/config-reference/#vector_storesname) for the full field list, and [Backend selection](backend-selection.md) for choosing between the two backends.
 
+On pgvector, filtered HNSW queries that return fewer than `k` matches retry with an exact scan by default. Set `exact_fallback` to `false` to skip the retry. This setting is available only on pgvector stores. Replace `vector_store` with the name of your store.
+
+```toml
+[vector_stores.vector_store.configuration]
+exact_fallback = false
+```
+
 ---
 
 ## `[models.<name>]`

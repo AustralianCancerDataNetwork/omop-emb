@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import pytest
 from oa_configurator import (
@@ -29,7 +30,11 @@ from omop_emb.config import BackendType, MetricType
 from omop_emb.model_registry.model_registry_orm import ModelRegistry
 from omop_emb.storage.embedding_bundle import export_bundle
 from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
-from omop_emb.utils.errors import ModelRegistrationConflictError, ReadOnlyStoreError
+from omop_emb.utils.errors import (
+    EmbeddingBackendConfigurationError,
+    ModelRegistrationConflictError,
+    ReadOnlyStoreError,
+)
 
 from .conftest import (
     ASPIRIN_ID,
@@ -38,6 +43,7 @@ from .conftest import (
     EMBEDDING_DIM,
     HYPERTENSION_ID,
     NON_STANDARD_ID,
+    duckdbvss_resolved_vector_store,
     engine_of,
     sqlite_resolved_vector_store,
 )
@@ -59,6 +65,26 @@ _NEITHER = frozenset(
 )
 
 _MODEL = "test-model"
+
+
+@pytest.mark.parametrize(
+    "resolve_store",
+    [sqlite_resolved_vector_store, duckdbvss_resolved_vector_store],
+    ids=["sqlitevec", "duckdbvss"],
+)
+@pytest.mark.parametrize("open_store", [open_vector_store_reader, open_vector_store_writer])
+@pytest.mark.parametrize("exact_fallback", [False, True])
+def test_non_pgvector_store_rejects_exact_fallback(
+    tmp_path, resolve_store, open_store, exact_fallback
+):
+    store = replace(
+        resolve_store(str(tmp_path / "test.db")), configuration={"exact_fallback": exact_fallback}
+    )
+    with pytest.raises(
+        EmbeddingBackendConfigurationError,
+        match=rf"exact_fallback is not supported by backend '{store.backend_type}'",
+    ):
+        open_store(store)
 
 
 def _populated_store(tmp_path):

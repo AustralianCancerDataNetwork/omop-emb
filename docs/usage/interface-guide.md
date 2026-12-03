@@ -159,8 +159,15 @@ results = reader.get_nearest_concepts(
         require_active=True,
     ),
 )
-# results: tuple[tuple[NearestConceptMatch, ...], ...], one inner tuple per query row
+for row in results:
+    print(row.is_complete, row.used_exact_fallback)
+    for match in row:
+        print(match.concept_id, match.similarity)
 ```
+
+Each query vector gets a `NearestConceptResult`, which supports the same indexing and iteration as a tuple of matches. `row.is_complete` means the row filled all `k` slots, and `row.used_exact_fallback` means pgvector retried that query with an exact scan. Both flags are available on empty rows. A row can be short when fewer eligible concepts exist or when an approximate scan stops early. A short row after an exact retry means fewer than `k` eligible matches were available for that query. A full row from an approximate scan can still miss closer neighbours.
+
+pgvector and DuckDB VSS rank concepts with equal distance by ascending concept ID. Their approximate searches fetch four extra candidates before sorting and trimming to `k`. The tie-breaker applies to candidates the index returns.
 
 Embedding arrays are `EmbeddingArray`s: 2-D arrays of shape `(N, D)`, with one vector per row and `D` the model's dimensionality. Every entry point (upsert, backend and FAISS queries, embedding-model output) converts them to float32 and raises `ValueError` for a 1-D array, a wrong width, or NaN or infinite values. A single query vector must be passed as a one-row matrix, for example `vector[None, :]`.
 
@@ -176,7 +183,7 @@ results = reader.get_similar_concepts(
     k=5,
     concept_filter=EmbeddingConceptFilter(require_standard=True),
 )
-# results: tuple[tuple[NearestConceptMatch, ...], ...], one row per concept_id, same order
+# One NearestConceptResult per concept_id, in the same order.
 ```
 
 ### Combine embeddings (joint/centroid queries)
@@ -235,7 +242,7 @@ reader = EmbeddingReaderInterface(
 
 ## EmbeddingConceptFilter
 
-`EmbeddingConceptFilter` is an in-database pre-filter applied during KNN search. All filtering happens before the nearest-neighbour step: only matching concepts are candidates. To limit the number of KNN results returned, pass `k` to `get_nearest_concepts`/`get_similar_concepts`.
+`EmbeddingConceptFilter` restricts which concepts can appear in the results. On pgvector HNSW, PostgreSQL can apply the filter after the index retrieves candidates, so a selective filter may trigger an exact retry. To limit the number of results returned, pass `k` to `get_nearest_concepts`/`get_similar_concepts`.
 
 ```python
 from omop_emb.utils.embedding_utils import EmbeddingConceptFilter

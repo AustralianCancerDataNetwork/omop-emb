@@ -41,7 +41,7 @@ from omop_emb.model_registry.model_registry_types import EmbeddingModelRecord
 from omop_emb.utils.embedding_utils import (
     EmbeddingArray,
     EmbeddingConceptFilter,
-    NearestConceptMatch,
+    NearestConceptResult,
 )
 
 
@@ -380,7 +380,7 @@ class FakeStoreReader(EmbeddingStoreReader):
         query_embeddings: EmbeddingArray,
         concept_filter: EmbeddingConceptFilter | None = None,
         k: int = 10,
-    ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
+    ) -> tuple[NearestConceptResult, ...]:
         raise NotImplementedError
 
     def physical_indexes(self, model_name: str) -> tuple[str, ...]:

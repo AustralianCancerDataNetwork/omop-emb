@@ -38,6 +38,7 @@ from sqlalchemy import (
     delete,
     func,
     inspect,
+    literal_column,
     select,
     text,
 )
@@ -371,10 +372,10 @@ def query_nearest_concept_ids(
     metric_type: MetricType,
     k: int,
     concept_filter: EmbeddingConceptFilter | None = None,
-    over_half_cast: bool = False,
-    inline_single_domain: bool = False,
+    hnsw_config: HNSWIndexConfig | None = None,
+    storage_precision: VectorPrecision = VectorPrecision.FLOAT32,
 ) -> Sequence[Row]:
-    """Run a pgvector ANN query for a single query vector.
+    """Run a pgvector nearest-neighbour query for a single query vector.
 
     Notes
     -----
@@ -395,37 +396,37 @@ def query_nearest_concept_ids(
     k : int
         Maximum number of results.
     concept_filter : EmbeddingConceptFilter, optional
-    over_half_cast : bool, optional
-        True if the column is stored as float32 but the index is float16.
-        Required to cast the query embedding to the index precision, so the
-        database can use the index.
-    inline_single_domain : bool, optional
-        True if the model has partial domain indexes. A filter with exactly one
-        domain is then written into the statement as an equality, so the
-        database can choose that domain's partial index.
+    hnsw_config : HNSWIndexConfig, optional
+        Use the model's HNSW index settings, including index precision and
+        partial domain indexes. Omit for exact search.
+    storage_precision : VectorPrecision, optional
+        Precision of the stored vectors, used to decide whether the HNSW
+        distance needs a halfvec cast.
 
     Returns
     -------
     Sequence[Row]
-        At most ``k`` rows ordered by distance with columns ``concept_id``,
+        At most ``k`` rows ordered by distance and then ``concept_id``, with columns ``concept_id``,
         ``domain_id``, ``vocabulary_id``, ``is_standard``, ``is_valid`` and
         ``distance``.
     """
     distance = get_distance(
-        embedding_table, query_embedding, metric_type, over_half_cast=over_half_cast
+        embedding_table,
+        query_embedding,
+        metric_type,
+        over_half_cast=hnsw_config is not None and hnsw_config.casts_storage(storage_precision),
     )
+    if hnsw_config is None:
+        # The arithmetic expression cannot use the HNSW distance operator index.
+        distance = distance.self_group() + literal_column("0")
 
-    stmt = (
-        select(
-            embedding_table.concept_id,
-            embedding_table.domain_id,
-            embedding_table.vocabulary_id,
-            embedding_table.is_standard,
-            embedding_table.is_valid,
-            distance.label("distance"),
-        )
-        .order_by(distance)
-        .limit(k)
+    stmt = select(
+        embedding_table.concept_id,
+        embedding_table.domain_id,
+        embedding_table.vocabulary_id,
+        embedding_table.is_standard,
+        embedding_table.is_valid,
+        distance.label("distance"),
     )
 
     if concept_filter is not None:
@@ -434,8 +435,18 @@ def query_nearest_concept_ids(
             inspect(embedding_table).columns,
             concept_filter,
             dialect=Dialect.POSTGRESQL,
-            inline_single_domain=inline_single_domain,
+            inline_single_domain=hnsw_config is not None and hnsw_config.partial_domain_indexes,
         )
+
+    if hnsw_config is not None:
+        # pgvector needs a distance-only ORDER BY with a LIMIT to use HNSW.
+        # Adding zero forces a fresh sort even after a relaxed-order index scan.
+        candidates = stmt.order_by(distance).limit(k).subquery()
+        stmt = select(candidates).order_by(
+            candidates.c.distance + literal_column("0"), candidates.c.concept_id
+        )
+    else:
+        stmt = stmt.order_by("distance", embedding_table.concept_id).limit(k)
 
     return session.execute(stmt).all()
 

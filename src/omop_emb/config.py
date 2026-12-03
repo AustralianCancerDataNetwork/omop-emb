@@ -196,6 +196,13 @@ class IndexType(StrEnum):
     IVFPQ = "ivfpq"  # faiss only
 
 
+class SearchMode(StrEnum):
+    """Choose whether nearest-neighbour search may use an approximate index."""
+
+    APPROXIMATE = "approximate"
+    EXHAUSTIVE = "exhaustive"
+
+
 class MetricType(StrEnum):
     """Distance metric used for nearest-neighbor search.
 

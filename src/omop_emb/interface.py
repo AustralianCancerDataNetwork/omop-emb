@@ -48,7 +48,7 @@ from omop_emb.backends.base_backend import (
     EmbeddingStoreReader,
 )
 from omop_emb.backends.index_config import IndexConfig
-from omop_emb.config import BackendType, MetricType, VectorPrecision
+from omop_emb.config import BackendType, MetricType, SearchMode, VectorPrecision
 from omop_emb.utils.cdm import (
     CDMSessionFactory,
     count_missing_concepts,
@@ -59,7 +59,6 @@ from omop_emb.utils.embedding_utils import (
     EmbeddingArray,
     EmbeddingConceptFilter,
     NearestConceptMatch,
-    NearestConceptResult,
     as_embedding_array,
 )
 
@@ -277,7 +276,8 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         concept_filter: EmbeddingConceptFilter | None = None,
         k: int | None = None,
         faiss_index_config: IndexConfig | None = None,
-    ) -> tuple[NearestConceptResult, ...]:
+        search_mode: SearchMode = SearchMode.APPROXIMATE,
+    ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         """Return nearest stored concepts for each query embedding row.
 
         Parameters
@@ -285,19 +285,27 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         query_embedding : ndarray
             Shape ``(Q, D)``, Q query vectors of dimension D.  D must match the embedding dimension for the registered model.
         concept_filter : EmbeddingConceptFilter, optional
-            In-DB pre-filter applied during KNN (domain, vocabulary, standard).
+            Restricts which concepts can appear in the results.
         k : int, optional
             Number of nearest neighbors (defaults to interface-level *k*).
+        faiss_index_config : IndexConfig, optional
+            Required if a FAISS cache is configured on this interface.
+        search_mode : SearchMode, optional
+            ``APPROXIMATE`` (default) lets an approximate index select the
+            matches. ``EXHAUSTIVE`` evaluates every eligible vector and raises
+            if the selected index cannot be bypassed. FLAT indexes and
+            filtered DuckDB queries are always exhaustive.
 
         Returns
         -------
-        tuple[NearestConceptResult, ...]
-            One row per query with up to *k* matches. A row can be short if the
-            store has fewer than *k* eligible concepts or an approximate scan
-            stops before finding *k*. Filtered pgvector HNSW queries retry
-            short rows with an exact scan by default. Check ``is_complete`` for
-            whether the row filled all *k* slots, and ``used_exact_fallback``
-            for whether that retry ran.
+        Tuple[Tuple[NearestConceptMatch, ...], ...]
+            Shape ``(Q, ≤k)``. Each row is ordered by descending similarity,
+            then ascending concept ID. A short row in exhaustive search means
+            fewer than *k* eligible concepts exist. An approximate search may
+            return a short row even if more eligible concepts exist.
+            Exhaustive pgvector and DuckDB queries choose the lowest concept
+            IDs when a distance tie crosses the cutoff. Approximate indexes
+            choose which tied matches reach the cutoff.
             ``domain_id``, ``vocabulary_id``, ``is_standard``,
             and ``is_active`` are always populated from the embedding table.
             ``concept_name`` is ``None`` if no CDM engine was provided to the
@@ -328,8 +336,9 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
                     faiss_index_config,
                     concept_filter=concept_filter,
                     backend=self._backend,
+                    search_mode=search_mode,
                 )
-                return self._enrich(raw, effective_k)
+                return self._enrich(raw)
 
         raw = self._backend.get_nearest_concepts(
             model_name=self.canonical_model_name,
@@ -337,8 +346,9 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
             query_embeddings=query_embedding,
             concept_filter=concept_filter,
             k=effective_k,
+            search_mode=search_mode,
         )
-        return self._enrich(raw, effective_k)
+        return self._enrich(raw)
 
     def get_nearest_concepts_from_query_texts(
         self,
@@ -349,7 +359,8 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         batch_size: int | None = None,
         k: int | None = None,
         faiss_index_config: IndexConfig | None = None,
-    ) -> tuple[NearestConceptResult, ...]:
+        search_mode: SearchMode = SearchMode.APPROXIMATE,
+    ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         """Embed *query_texts* then search for nearest concepts."""
         if model_backend is None:
             raise ValueError(
@@ -368,6 +379,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
             concept_filter=concept_filter,
             k=k,
             faiss_index_config=faiss_index_config,
+            search_mode=search_mode,
         )
 
     def get_embeddings_by_concept_ids(
@@ -386,11 +398,15 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         *,
         concept_filter: EmbeddingConceptFilter | None = None,
         faiss_index_config: IndexConfig | None = None,
-    ) -> tuple[NearestConceptResult, ...]:
+        search_mode: SearchMode = SearchMode.APPROXIMATE,
+    ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         """Return nearest stored concepts for one or more already-embedded concepts.
 
-        Resolves the stored vectors and passes them to :meth:`get_nearest_concepts`.
-        Each concept is excluded from its own result row.
+        Convenience wrapper around :meth:`get_nearest_concepts`: resolves each
+        of *concept_ids* to its own stored embedding (via
+        :meth:`get_embeddings_by_concept_ids`) instead of requiring the caller
+        to fetch and pass a raw vector. Each concept is excluded from its own
+        row of results.
 
         Parameters
         ----------
@@ -402,13 +418,15 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
             Number of nearest neighbours to return per query concept (defaults
             to interface-level *k*).
         concept_filter : EmbeddingConceptFilter, optional
-            In-DB pre-filter applied during KNN (domain, vocabulary, standard).
+            Restricts which concepts can appear in the results.
         faiss_index_config : IndexConfig, optional
             Required only if a FAISS cache is configured on this interface.
+        search_mode : SearchMode, optional
+            Search mode passed through to :meth:`get_nearest_concepts`.
 
         Returns
         -------
-        tuple[NearestConceptResult, ...]
+        Tuple[Tuple[NearestConceptMatch, ...], ...]
             Shape ``(Q, ≤k)`` where ``Q == len(concept_ids)`` (``1`` for a bare
             ``int``), in the same order as *concept_ids*. Each row excludes its
             own query concept.
@@ -435,13 +453,10 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
             concept_filter=concept_filter,
             k=effective_k + 1,  # +1 because we filter out the query concept itself from results
             faiss_index_config=faiss_index_config,
+            search_mode=search_mode,
         )
         return tuple(
-            NearestConceptResult(
-                tuple(m for m in matches if m.concept_id != cid)[:effective_k],
-                effective_k,
-                matches.used_exact_fallback,
-            )
+            tuple(m for m in matches if m.concept_id != cid)[:effective_k]
             for cid, matches in zip(ids, raw)
         )
 
@@ -673,8 +688,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
     def _enrich(
         self,
         raw: tuple[tuple[NearestConceptMatch, ...], ...],
-        k: int,
-    ) -> tuple[NearestConceptResult, ...]:
+    ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         """Enrich backend results with concept names from the CDM.
 
         Notes
@@ -682,34 +696,24 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         Enriched concepts (if a CDM session factory is provided) will have the following attributes:
             - `concept_name` (str): The name of the concept from the CDM.
         """
-        results = tuple(
-            row if isinstance(row, NearestConceptResult) else NearestConceptResult(row, k)
-            for row in raw
-        )
         if self._cdm_session_factory is None:
-            return results
+            return raw
 
-        unique_ids = {r.concept_id for row in results for r in row}
+        unique_ids = {r.concept_id for results in raw for r in results}
         concept_filter = CDMConceptFilter(concept_ids=tuple(unique_ids))
         rows = fetch_cdm_concepts_for_filter(
             concept_filter=concept_filter, cdm_session_factory=self._cdm_session_factory
         )
 
         return tuple(
-            NearestConceptResult(
-                (
-                    dc_replace(
-                        r,
-                        concept_name=rows[r.concept_id].concept_name
-                        if r.concept_id in rows
-                        else None,
-                    )
-                    for r in row
-                ),
-                k,
-                row.used_exact_fallback,
+            tuple(
+                dc_replace(
+                    r,
+                    concept_name=rows[r.concept_id].concept_name if r.concept_id in rows else None,
+                )
+                for r in query_results
             )
-            for row in results
+            for query_results in raw
         )
 
 
@@ -1036,7 +1040,8 @@ class EmbeddingWriterInterface(EmbeddingReaderInterface[EmbeddingBackend]):
         batch_size: int | None = None,
         k: int | None = None,
         faiss_index_config: IndexConfig | None = None,
-    ) -> tuple[NearestConceptResult, ...]:
+        search_mode: SearchMode = SearchMode.APPROXIMATE,
+    ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         return super().get_nearest_concepts_from_query_texts(
             query_texts=query_texts,
             model_backend=model_backend if model_backend is not None else self._model_backend,
@@ -1044,4 +1049,5 @@ class EmbeddingWriterInterface(EmbeddingReaderInterface[EmbeddingBackend]):
             batch_size=batch_size,
             k=k,
             faiss_index_config=faiss_index_config,
+            search_mode=search_mode,
         )

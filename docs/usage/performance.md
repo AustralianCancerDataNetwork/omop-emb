@@ -34,7 +34,7 @@ The filtered column uses a domain, standard and valid filter that keeps 6% of th
 - FAISS holds the whole index in memory, about 4.1 KB per vector for flat and 4.4 KB for HNSW (1.2 and 1.3 GB at 300k). The cache is a snapshot: rebuild it after the store changes (see `check-faiss-cache`).
 - A cache build or export peaks at about 12 KB per vector of one batch, so the default 100,000-row batch needs about 1.5 GB. `--batch-size` lowers it.
 - sqlite-vec files take about 4.2 KB per vector. pgvector tables take about 5.3 KB per vector, and an HNSW index adds 6 to 8 KB. DuckDB VSS files take about 6.0 KB per vector, and an HNSW index adds about 3.6 KB (measured at 1024 dimensions, file-backed, after `CHECKPOINT`).
-- pgvector 0.8.0 and newer supports iterative HNSW scans. Short filtered pgvector HNSW queries retry with an exact scan by default. DuckDB VSS uses an exact scan for every filtered HNSW query. [Embedding Storage](backend-selection.md#hnsw)
+- Filtered HNSW queries on pgvector need extension 0.8.0 or newer, see [Embedding Storage](backend-selection.md#hnsw). Filtered HNSW queries on DuckDB VSS always exact-scan the filtered rows instead, with no version that fixes it, see [Embedding Storage](backend-selection.md#hnsw).
 
 ## Tuning pgvector
 
@@ -46,9 +46,11 @@ The filtered column uses a domain, standard and valid filter that keeps 6% of th
 | `max_parallel_workers_per_gather` | Workers for a FLAT scan. On 1.8M vectors a scan took 5.8 s with none, 3.4 s with 2, and no less with 4 or 7. | Keep the default of 2. |
 | `shared_buffers` and container memory | A FLAT scan reads the whole table (9.6 GB at 1.8M) and HNSW queries read the index. Whatever does not fit in memory is read from disk. | Enough for the index to fit. |
 | `hnsw.ef_search` (per model, `--index-hnsw-ef-search`, or `maintenance set-ef-search` on an existing index) | Recall against latency. At 300k a query took 2.5 to 5 ms at 16 and about 16 ms at 200. | The default of 200. Lower it only when latency matters more than recall. |
-| `hnsw.max_scan_tuples` (per model, pgvector only, `maintenance set-ef-search --max-scan-tuples`) | Caps the iterative scan at about 20,000 rows by default. If the index stops before finding `k` filtered matches, omop-emb retries with an exact scan by default. | Keep the server default initially. Raising it can reduce the need for an exact retry at the cost of a longer index scan. |
+| `hnsw.max_scan_tuples` (per model, pgvector only, `maintenance set-ef-search --max-scan-tuples`) | Limits how many rows a filtered iterative scan visits. The scan can also stop at the memory cap set by `hnsw.scan_mem_multiplier`. | The server default of 20,000. Raise it (for example to 100,000) when selective filters return too few rows, at the cost of a slower query for those filters. For frequent single-domain filters, use partial indexes. |
 | Per-domain partial indexes (`--partial-domain-indexes`, needs a rebuild, pgvector only) | A domain filter is applied after the index scan, so a single-domain query on one large graph is the weak case for HNSW. A partial index per domain gives each domain its own graph. It adds an index about the size of the global one and a longer build. | Off by default. Try it when single-domain queries miss neighbours at a high `ef_search`, and compare with the recall benchmark in `benchmarks/recall`. |
 | `ef_construction` (per model, `--index-ef-construction`, needs a rebuild) | Graph quality. At 1.8M rows, 200 against 64 raised recall at 10 from 0.981 to 0.987 at `ef_search` 200, lowered query latency and did not grow the index. A serial build takes about twice as long. | The default of 200. |
+
+The default approximate search may return fewer than `k` neighbours even when more eligible concepts exist. Use `SearchMode.EXHAUSTIVE` when you need to evaluate every eligible vector. A short exhaustive result means the eligible set contains fewer than `k` concepts. Filtered DuckDB queries always pay the cost of an exhaustive scan.
 
 A Docker Compose service for a store above 100,000 vectors:
 

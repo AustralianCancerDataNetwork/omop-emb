@@ -20,6 +20,7 @@ from omop_emb.config import (
     BackendType,
     IndexType,
     MetricType,
+    SearchMode,
     parse_backend_type,
     parse_index_type,
     parse_metric_type,
@@ -41,7 +42,6 @@ from omop_emb.population import (
 from omop_emb.utils.embedding_utils import (
     EmbeddingConceptFilter,
     NearestConceptMatch,
-    NearestConceptResult,
 )
 
 __all__ = [
@@ -61,10 +61,10 @@ __all__ = [
     "IndexType",
     "MetricType",
     "NearestConceptMatch",
-    "NearestConceptResult",
     "PopulationScope",
     "RegistryManager",
     "SQLiteVecEmbeddingBackend",
+    "SearchMode",
     "VocabularyPopulationPlan",
     "index_config_from_index_type",
     "open_vector_store_reader",

@@ -59,6 +59,11 @@ class IndexConfig(ABC):
     def _validate_metric_type_after_init(self) -> None:
         """Raise ``ValueError`` if ``metric_type`` is invalid for this index."""
 
+    @property
+    def is_approximate(self) -> bool:
+        """Whether searching this index can miss closer neighbours."""
+        return self.index_type in (IndexType.HNSW, IndexType.IVFFLAT, IndexType.IVFPQ)
+
     def effective_precision(self, storage_precision: VectorPrecision) -> VectorPrecision:
         """Precision the index holds its vectors in.
 

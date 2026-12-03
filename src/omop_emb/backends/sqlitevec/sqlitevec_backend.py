@@ -50,7 +50,7 @@ from omop_emb.backends.sqlitevec.sqlitevec_sql import (
     table_exists,
     vacuum_database,
 )
-from omop_emb.config import BackendType, IndexType, MetricType
+from omop_emb.config import BackendType, IndexType, MetricType, SearchMode
 from omop_emb.model_registry import EmbeddingModelRecord
 from omop_emb.utils.embedding_utils import (
     EmbeddingArray,
@@ -316,6 +316,7 @@ class SQLiteVecEmbeddingBackend(EmbeddingBackend[Table]):
         query_embeddings: EmbeddingArray,
         concept_filter: EmbeddingConceptFilter | None = None,
         k: int = EmbeddingBackend.DEFAULT_K_NEAREST,
+        search_mode: SearchMode = SearchMode.APPROXIMATE,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         table = self._storage_table(model_record)
         with self.emb_session_factory() as session:

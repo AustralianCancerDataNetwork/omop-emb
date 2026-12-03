@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from omop_emb.backends.index_config import HNSWIndexConfig, IndexConfig
-from omop_emb.config import BackendType, IndexType, MetricType, VectorPrecision
+from omop_emb.config import BackendType, IndexType, MetricType, SearchMode, VectorPrecision
 from omop_emb.utils.errors import UnsupportedIndexConfigError
 
 
@@ -70,6 +70,8 @@ class IndexCapabilities:
         precision without an entry has no limit.
     max_scan_tuples : bool
         Whether ``HNSWIndexConfig.max_scan_tuples`` has an effect.
+    exhaustive_search : bool
+        Whether a query can bypass an approximate index.
     partial_domain_indexes : bool
         Whether ``HNSWIndexConfig.partial_domain_indexes`` builds per-domain
         partial indexes.
@@ -80,6 +82,21 @@ class IndexCapabilities:
     max_dimensions: Mapping[VectorPrecision, int] = field(default_factory=dict)
     max_scan_tuples: bool = False
     partial_domain_indexes: bool = False
+    exhaustive_search: bool = False
+
+    def validate_search_mode(
+        self, index_config: IndexConfig, search_mode: SearchMode, *, backend: str
+    ) -> None:
+        """Reject exhaustive search when the backend cannot bypass this index."""
+        if (
+            search_mode == SearchMode.EXHAUSTIVE
+            and index_config.is_approximate
+            and not self.exhaustive_search
+        ):
+            raise UnsupportedIndexConfigError(
+                f"Exhaustive search is not supported by '{backend}' "
+                f"with index type '{index_config.index_type.value}'."
+            )
 
     def validate(
         self,

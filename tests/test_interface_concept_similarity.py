@@ -5,9 +5,9 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from omop_emb.config import BackendType, MetricType
+from omop_emb.config import BackendType, MetricType, SearchMode
 from omop_emb.interface import EmbeddingReaderInterface, _resolve_k
-from omop_emb.utils.embedding_utils import NearestConceptMatch, NearestConceptResult
+from omop_emb.utils.embedding_utils import NearestConceptMatch
 
 
 def _make_backend() -> Mock:
@@ -209,26 +209,25 @@ class TestGetSimilarConcepts:
 
 
 @pytest.mark.unit
-def test_cdm_enrichment_preserves_search_status(monkeypatch):
+@pytest.mark.parametrize("mode", list(SearchMode))
+@pytest.mark.parametrize("source", ["vectors", "texts", "concept_ids"])
+def test_interface_passes_search_mode_to_the_store(monkeypatch, source, mode):
     backend = _make_backend()
+    backend.get_embeddings_by_concept_ids.return_value = {1: [1.0, 0.0]}
     backend.get_nearest_concepts.return_value = (
-        NearestConceptResult((NearestConceptMatch(concept_id=1, similarity=1.0),), 1, True),
-        NearestConceptResult((), 1, True),
+        (NearestConceptMatch(concept_id=2, similarity=0.9),),
     )
-    monkeypatch.setattr(
-        "omop_emb.interface.fetch_cdm_concepts_for_filter",
-        lambda **_: {1: Mock(concept_name="Atrial fibrillation")},
-    )
-    interface = EmbeddingReaderInterface(
-        model="test-model:v1",
-        backend=backend,
-        metric_type=MetricType.L2,
-        cdm_session_factory=Mock(),
-    )
+    interface = _make_interface(backend, MetricType.L2)
+    vectors = np.array([[1.0, 0.0]], dtype=np.float32)
+    kwargs = {} if mode == SearchMode.APPROXIMATE else {"search_mode": mode}
 
-    full, empty = interface.get_nearest_concepts(np.ones((2, 2), dtype=np.float32), k=1)
+    if source == "texts":
+        monkeypatch.setattr(interface, "generate_embeddings", lambda *args, **kwargs: vectors)
+        result = interface.get_nearest_concepts_from_query_texts("text", Mock(), **kwargs)
+    elif source == "concept_ids":
+        result = interface.get_similar_concepts(1, **kwargs)
+    else:
+        result = interface.get_nearest_concepts(vectors, **kwargs)
 
-    assert full[0].concept_name == "Atrial fibrillation"
-    assert full.is_complete and full.used_exact_fallback
-    assert empty == ()
-    assert not empty.is_complete and empty.used_exact_fallback
+    assert backend.get_nearest_concepts.call_args.kwargs["search_mode"] == mode
+    assert result == backend.get_nearest_concepts.return_value

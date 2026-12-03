@@ -38,7 +38,6 @@ from sqlalchemy import (
     delete,
     func,
     inspect,
-    literal_column,
     select,
     text,
 )
@@ -59,6 +58,7 @@ from omop_emb.backends.index_naming import IndexNames
 from omop_emb.config import (
     PGVECTOR_VECTOR_MAX_DIMENSIONS,
     MetricType,
+    SearchMode,
     VectorColumnType,
     VectorPrecision,
 )
@@ -372,8 +372,11 @@ def query_nearest_concept_ids(
     metric_type: MetricType,
     k: int,
     concept_filter: EmbeddingConceptFilter | None = None,
-    hnsw_config: HNSWIndexConfig | None = None,
-    storage_precision: VectorPrecision = VectorPrecision.FLOAT32,
+    over_half_cast: bool = False,
+    inline_single_domain: bool = False,
+    *,
+    has_approximate_index: bool = True,
+    search_mode: SearchMode = SearchMode.APPROXIMATE,
 ) -> Sequence[Row]:
     """Run a pgvector nearest-neighbour query for a single query vector.
 
@@ -396,29 +399,32 @@ def query_nearest_concept_ids(
     k : int
         Maximum number of results.
     concept_filter : EmbeddingConceptFilter, optional
-    hnsw_config : HNSWIndexConfig, optional
-        Use the model's HNSW index settings, including index precision and
-        partial domain indexes. Omit for exact search.
-    storage_precision : VectorPrecision, optional
-        Precision of the stored vectors, used to decide whether the HNSW
-        distance needs a halfvec cast.
+    over_half_cast : bool, optional
+        True if the column is stored as float32 but the index is float16.
+        Required to cast the query embedding to the index precision, so the
+        database can use the index.
+    inline_single_domain : bool, optional
+        True if the model has partial domain indexes. A filter with exactly one
+        domain is then written into the statement as an equality, so the
+        database can choose that domain's partial index.
+    has_approximate_index : bool, optional
+        Whether the embedding table has an approximate index to use or bypass.
+    search_mode : SearchMode, optional
+        Whether to let the index pick ties at the cutoff. For exhaustive
+        search on an indexed table, the caller must first disable index scans
+        and enable sequential scans for the transaction.
 
     Returns
     -------
     Sequence[Row]
-        At most ``k`` rows ordered by distance and then ``concept_id``, with columns ``concept_id``,
-        ``domain_id``, ``vocabulary_id``, ``is_standard``, ``is_valid`` and
-        ``distance``.
+        At most ``k`` rows with columns ``concept_id``, ``domain_id``,
+        ``vocabulary_id``, ``is_standard``, ``is_valid`` and ``distance``.
+        An iterative index scan with relaxed ordering can return rows out
+        of distance order.
     """
     distance = get_distance(
-        embedding_table,
-        query_embedding,
-        metric_type,
-        over_half_cast=hnsw_config is not None and hnsw_config.casts_storage(storage_precision),
+        embedding_table, query_embedding, metric_type, over_half_cast=over_half_cast
     )
-    if hnsw_config is None:
-        # The arithmetic expression cannot use the HNSW distance operator index.
-        distance = distance.self_group() + literal_column("0")
 
     stmt = select(
         embedding_table.concept_id,
@@ -435,20 +441,17 @@ def query_nearest_concept_ids(
             inspect(embedding_table).columns,
             concept_filter,
             dialect=Dialect.POSTGRESQL,
-            inline_single_domain=hnsw_config is not None and hnsw_config.partial_domain_indexes,
+            inline_single_domain=inline_single_domain,
         )
 
-    if hnsw_config is not None:
-        # pgvector needs a distance-only ORDER BY with a LIMIT to use HNSW.
-        # Adding zero forces a fresh sort even after a relaxed-order index scan.
-        candidates = stmt.order_by(distance).limit(k).subquery()
-        stmt = select(candidates).order_by(
-            candidates.c.distance + literal_column("0"), candidates.c.concept_id
-        )
+    if has_approximate_index and search_mode == SearchMode.APPROXIMATE:
+        # PostgreSQL can plan a second key with Incremental Sort over the index
+        # scan. Distance alone lets the index choose the ties at the cutoff.
+        stmt = stmt.order_by(distance)
     else:
-        stmt = stmt.order_by("distance", embedding_table.concept_id).limit(k)
+        stmt = stmt.order_by(distance, embedding_table.concept_id)
 
-    return session.execute(stmt).all()
+    return session.execute(stmt.limit(k)).all()
 
 
 def installed_pgvector_version(session: Session) -> tuple[int, ...]:

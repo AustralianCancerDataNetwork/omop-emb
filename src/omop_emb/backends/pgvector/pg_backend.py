@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
-from functools import cached_property, partial
+from functools import cached_property
 from typing import ClassVar
 
 from numpy import ndarray
@@ -13,7 +13,7 @@ from oa_configurator import (
     physical_schema_of,
     qualified,
 )
-from sqlalchemy import Connection, Engine, inspect, select, text
+from sqlalchemy import Connection, inspect, select, text
 from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateIndex
 
@@ -64,15 +64,14 @@ from omop_emb.config import (
     BackendType,
     IndexType,
     MetricType,
+    SearchMode,
     VectorPrecision,
 )
 from omop_emb.model_registry import EmbeddingModelRecord
 from omop_emb.utils.embedding_utils import (
-    KNN_TIE_BUFFER,
     EmbeddingArray,
     EmbeddingConceptFilter,
     NearestConceptMatch,
-    NearestConceptResult,
     get_similarity_from_distance,
 )
 
@@ -124,9 +123,6 @@ class PGVectorEmbeddingBackend(EmbeddingBackend[type[PGEmbeddingTable]]):
         DDL and relies on it already existing.
     writable : bool, optional
         Forwarded to ``EmbeddingBackend``.
-    exact_fallback : bool, optional
-        Retry filtered HNSW queries that return fewer than ``k`` matches with
-        an exact scan. Enabled by default.
     """
 
     # https://github.com/pgvector/pgvector?tab=readme-ov-file#querying
@@ -148,6 +144,7 @@ class PGVectorEmbeddingBackend(EmbeddingBackend[type[PGEmbeddingTable]]):
                     VectorPrecision.FLOAT16: PGVECTOR_HALFVEC_MAX_DIMENSIONS,
                 },
                 max_scan_tuples=True,
+                exhaustive_search=True,
                 partial_domain_indexes=True,
             ),
         },
@@ -156,12 +153,6 @@ class PGVectorEmbeddingBackend(EmbeddingBackend[type[PGEmbeddingTable]]):
     # Instance variables
     _MAX_EF_SEARCH = 1000
     _filtered_hnsw_warned = False
-
-    def __init__(
-        self, emb_engine: Engine, *, writable: bool = True, exact_fallback: bool = True
-    ) -> None:
-        super().__init__(emb_engine, writable=writable)
-        self._exact_fallback = exact_fallback
 
     # ------------------------------------------------------------------
     # Backend identity
@@ -412,6 +403,17 @@ class PGVectorEmbeddingBackend(EmbeddingBackend[type[PGEmbeddingTable]]):
         with self.emb_session_factory() as session:
             return installed_pgvector_version(session) >= (0, 8, 0)
 
+    @staticmethod
+    def _bypass_vector_index(session: Session) -> None:
+        """Disable the pgvector index path while leaving parallel scans available.
+
+        HNSW is reached through an index scan. Enable sequential scans so the
+        planner has an enabled alternative even on connections that disable
+        them. SET LOCAL restores both settings when the transaction ends.
+        """
+        session.execute(text("SET LOCAL enable_seqscan = on"))
+        session.execute(text("SET LOCAL enable_indexscan = off"))
+
     def _configure_hnsw_scan(
         self,
         session: Session,
@@ -472,57 +474,74 @@ class PGVectorEmbeddingBackend(EmbeddingBackend[type[PGEmbeddingTable]]):
         query_embeddings: EmbeddingArray,
         concept_filter: EmbeddingConceptFilter | None = None,
         k: int = EmbeddingBackend.DEFAULT_K_NEAREST,
-    ) -> tuple[NearestConceptResult, ...]:
+        search_mode: SearchMode = SearchMode.APPROXIMATE,
+    ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         table = self._storage_table(model_record)
         index_config = model_record.index_config
-        hnsw_config = index_config if isinstance(index_config, HNSWIndexConfig) else None
-        candidate_k = k + KNN_TIE_BUFFER if hnsw_config is not None and k > 0 else k
+        use_approximate_index = (
+            index_config.is_approximate and search_mode == SearchMode.APPROXIMATE
+        )
         filtered = concept_filter is not None and not concept_filter.is_empty()
-        can_retry = hnsw_config is not None and filtered and self._exact_fallback
-        batches = []
+        over_half_cast = use_approximate_index and index_config.casts_storage(
+            self.storage_precision_of(model_record)
+        )
+        inline_single_domain = False
 
         with self.emb_session_factory.begin() as session:
-            if hnsw_config is not None:
+            if use_approximate_index and isinstance(index_config, HNSWIndexConfig):
                 self._configure_hnsw_scan(
                     session,
-                    ef_search=hnsw_config.ef_search,
-                    k=candidate_k,
+                    ef_search=index_config.ef_search,
+                    k=k,
                     filtered=filtered,
-                    max_scan_tuples=hnsw_config.max_scan_tuples,
+                    max_scan_tuples=index_config.max_scan_tuples,
+                )
+                inline_single_domain = index_config.partial_domain_indexes
+            elif index_config.is_approximate and search_mode == SearchMode.EXHAUSTIVE:
+                self._bypass_vector_index(session)
+
+            batches = [
+                query_nearest_concept_ids(
+                    session=session,
+                    embedding_table=table,
+                    query_embedding=query_embedding,
+                    metric_type=metric_type,
+                    k=k,
+                    concept_filter=concept_filter,
+                    over_half_cast=over_half_cast,
+                    inline_single_domain=inline_single_domain,
+                    has_approximate_index=index_config.is_approximate,
+                    search_mode=search_mode,
+                )
+                for query_embedding in query_embeddings
+            ]
+
+        if use_approximate_index and filtered:
+            short_rows = sum(len(rows) < k for rows in batches)
+            if short_rows:
+                logger.warning(
+                    "Approximate filtered search returned fewer than %d matches for %d queries. "
+                    "More eligible concepts may exist. The hnsw.max_scan_tuples or "
+                    "hnsw.scan_mem_multiplier limit may have stopped the scan.",
+                    k,
+                    short_rows,
                 )
 
-            query = partial(
-                query_nearest_concept_ids,
-                session=session,
-                embedding_table=table,
-                metric_type=metric_type,
-                concept_filter=concept_filter,
-                storage_precision=self.storage_precision_of(model_record),
-            )
-            for vector in query_embeddings:
-                rows = query(query_embedding=vector, k=candidate_k, hnsw_config=hnsw_config)
-                used_exact_fallback = can_retry and len(rows) < k
-                if used_exact_fallback:
-                    rows = query(query_embedding=vector, k=k)
-                batches.append((rows, used_exact_fallback))
-
         return tuple(
-            NearestConceptResult(
-                (
-                    NearestConceptMatch(
-                        concept_id=int(row.concept_id),
-                        similarity=get_similarity_from_distance(float(row.distance), metric_type),
-                        domain_id=row.domain_id,
-                        vocabulary_id=row.vocabulary_id,
-                        is_standard=bool(row.is_standard),
-                        is_active=bool(row.is_valid),
-                    )
-                    for row in sorted(rows, key=lambda row: (row.distance, row.concept_id))[:k]
-                ),
-                k,
-                used_exact_fallback,
+            tuple(
+                NearestConceptMatch(
+                    concept_id=int(row.concept_id),
+                    similarity=float(
+                        get_similarity_from_distance(float(row.distance), metric_type)
+                    ),
+                    domain_id=row.domain_id,
+                    vocabulary_id=row.vocabulary_id,
+                    is_standard=bool(row.is_standard),
+                    is_active=bool(row.is_valid),
+                )
+                for row in rows
             )
-            for rows, used_exact_fallback in batches
+            for rows in batches
         )
 
     # ------------------------------------------------------------------

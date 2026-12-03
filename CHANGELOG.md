@@ -1,8 +1,6 @@
 ## Unreleased
 
 - A model can be registered by only one vector store per database; registration now reports a conflict if another store already owns the model name.
-- pgvector and DuckDB VSS now rank equally distant concepts by ascending concept ID and consider extra HNSW candidates when a tie crosses the requested result count.
-- Nearest-concept results show whether each query filled all requested slots. Short filtered pgvector HNSW queries now retry with an exact scan by default and show when the retry ran. Set `exact_fallback = false` on the vector store to opt out.
 
 > [!NOTE]
 > This file is no longer maintained. Release history from this point forward is in [GitHub Releases](https://github.com/AustralianCancerDataNetwork/omop-emb/releases).

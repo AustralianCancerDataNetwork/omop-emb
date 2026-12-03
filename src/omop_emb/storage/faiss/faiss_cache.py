@@ -52,10 +52,11 @@ except ImportError as _faiss_err:
         "Install it with: pip install omop-emb[faiss-cpu]"
     ) from _faiss_err
 
-from omop_emb.backends.base_backend import EmbeddingStoreReader
+from omop_emb.backends.base_backend import EmbeddingStoreReader, sort_nearest_concept_matches
+from omop_emb.backends.capabilities import IndexCapabilities
 from omop_emb.backends.embedding_table import ConceptEmbeddingRecord
 from omop_emb.backends.index_config import IndexConfig, index_config_from_dict
-from omop_emb.config import IndexType, MetricType
+from omop_emb.config import IndexType, MetricType, SearchMode
 from omop_emb.model_registry.model_registry_types import EmbeddingModelRecord
 from omop_emb.storage.embedding_bundle import stream_embedding_batches
 from omop_emb.utils.embedding_utils import (
@@ -69,7 +70,7 @@ logger = logging.getLogger(__name__)
 
 
 # Metrics supported by FAISS (L1, HAMMING, etc. are not available).
-_FAISS_SUPPORTED_METRICS = frozenset({MetricType.L2, MetricType.COSINE})
+_FAISS_CAPABILITIES = IndexCapabilities(metrics=(MetricType.L2, MetricType.COSINE))
 
 
 # ---------------------------------------------------------------------------
@@ -140,9 +141,9 @@ class IVFPQIndexConfig(IndexConfig):
 
 def _validate_faiss_metric(metric_type: MetricType) -> None:
     """Raise ``ValueError`` if *metric_type* is not supported by FAISS."""
-    if metric_type not in _FAISS_SUPPORTED_METRICS:
+    if metric_type not in _FAISS_CAPABILITIES.metrics:
         raise ValueError(
-            f"FAISS only supports {[m.value for m in _FAISS_SUPPORTED_METRICS]} metrics, "
+            f"FAISS only supports {[m.value for m in _FAISS_CAPABILITIES.metrics]} metrics, "
             f"got {metric_type.value!r}."
         )
 
@@ -471,6 +472,7 @@ class FAISSCache:
         *,
         concept_filter: EmbeddingConceptFilter | None = None,
         backend: EmbeddingStoreReader | None = None,
+        search_mode: SearchMode = SearchMode.APPROXIMATE,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         """Search a specific FAISS index for nearest concepts.
 
@@ -499,6 +501,9 @@ class FAISSCache:
             indices store only vectors and IDs, so these fields stay
             ``None`` when backend is omitted. Required when
             concept_filter is set and non-empty.
+        search_mode : SearchMode, optional
+            Defaults to ``APPROXIMATE``. FAISS can run exhaustive queries with
+            a FLAT index.
 
         Returns
         -------
@@ -514,6 +519,7 @@ class FAISSCache:
         """
         from omop_emb.utils.embedding_utils import get_similarity_from_distance
 
+        _FAISS_CAPABILITIES.validate_search_mode(index_config, search_mode, backend="FAISS")
         index = self._load_index(metric_type, index_config)
         query = np.ascontiguousarray(as_embedding_array(query_embeddings, index.d))
         if metric_type == MetricType.COSINE:
@@ -563,7 +569,7 @@ class FAISSCache:
                     )
                 )
             results.append(tuple(row_matches))
-        return tuple(results)
+        return sort_nearest_concept_matches(results)
 
     # ------------------------------------------------------------------
     # Internal helpers

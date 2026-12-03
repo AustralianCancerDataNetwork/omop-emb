@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
 
 import pytest
 from oa_configurator import (
@@ -26,15 +25,11 @@ from omop_emb.backends import (
 from omop_emb.backends.base_backend import EmbeddingBackend
 from omop_emb.backends.db_utils import table_for
 from omop_emb.backends.index_config import FlatIndexConfig
-from omop_emb.config import BackendType, MetricType
+from omop_emb.config import BackendType, MetricType, SearchMode
 from omop_emb.model_registry.model_registry_orm import ModelRegistry
 from omop_emb.storage.embedding_bundle import export_bundle
 from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
-from omop_emb.utils.errors import (
-    EmbeddingBackendConfigurationError,
-    ModelRegistrationConflictError,
-    ReadOnlyStoreError,
-)
+from omop_emb.utils.errors import ModelRegistrationConflictError, ReadOnlyStoreError
 
 from .conftest import (
     ASPIRIN_ID,
@@ -43,7 +38,6 @@ from .conftest import (
     EMBEDDING_DIM,
     HYPERTENSION_ID,
     NON_STANDARD_ID,
-    duckdbvss_resolved_vector_store,
     engine_of,
     sqlite_resolved_vector_store,
 )
@@ -65,26 +59,6 @@ _NEITHER = frozenset(
 )
 
 _MODEL = "test-model"
-
-
-@pytest.mark.parametrize(
-    "resolve_store",
-    [sqlite_resolved_vector_store, duckdbvss_resolved_vector_store],
-    ids=["sqlitevec", "duckdbvss"],
-)
-@pytest.mark.parametrize("open_store", [open_vector_store_reader, open_vector_store_writer])
-@pytest.mark.parametrize("exact_fallback", [False, True])
-def test_non_pgvector_store_rejects_exact_fallback(
-    tmp_path, resolve_store, open_store, exact_fallback
-):
-    store = replace(
-        resolve_store(str(tmp_path / "test.db")), configuration={"exact_fallback": exact_fallback}
-    )
-    with pytest.raises(
-        EmbeddingBackendConfigurationError,
-        match=rf"exact_fallback is not supported by backend '{store.backend_type}'",
-    ):
-        open_store(store)
 
 
 def _populated_store(tmp_path):
@@ -433,6 +407,22 @@ def _assert_every_read_works_without_mutating_sql(store) -> None:
 
 def test_reader_runs_every_read_without_mutating_sql(tmp_path):
     _assert_every_read_works_without_mutating_sql(_populated_store(tmp_path))
+
+
+@pytest.mark.parametrize("mode", list(SearchMode))
+def test_flat_reader_returns_a_definitively_short_row_in_either_mode(tmp_path, mode):
+    with open_vector_store_reader(_populated_store(tmp_path)) as reader:
+        results = reader.get_nearest_concepts(
+            model_name=_MODEL,
+            metric_type=MetricType.COSINE,
+            query_embeddings=CONCEPT_EMBEDDINGS[:1],
+            concept_filter=EmbeddingConceptFilter(concept_ids=(HYPERTENSION_ID,)),
+            k=2,
+            search_mode=mode,
+        )
+
+    assert type(results) is tuple and type(results[0]) is tuple
+    assert [match.concept_id for match in results[0]] == [HYPERTENSION_ID]
 
 
 def test_reader_connection_refuses_writes_at_database_level(tmp_path):

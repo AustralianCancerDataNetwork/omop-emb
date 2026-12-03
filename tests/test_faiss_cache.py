@@ -13,10 +13,12 @@ import pytest
 from omop_emb.backends.base_backend import ConceptEmbeddingRecord
 from omop_emb.backends.index_config import FlatIndexConfig, HNSWIndexConfig
 from omop_emb.backends.sqlitevec import SQLiteVecEmbeddingBackend
-from omop_emb.config import MetricType
+from omop_emb.config import MetricType, SearchMode
+from omop_emb.interface import EmbeddingReaderInterface
 from omop_emb.storage import embedding_bundle
 from omop_emb.storage.faiss.faiss_cache import FAISSCache, FAISSCacheMetadata
 from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
+from omop_emb.utils.errors import UnsupportedIndexConfigError
 
 from .conftest import make_svec_backend, populate
 
@@ -287,6 +289,54 @@ class TestIndexCache:
 # ---------------------------------------------------------------------------
 # HNSW efSearch applied at load time
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_faiss_orders_ties_after_retrieval(tmp_path, monkeypatch):
+    backend = make_svec_backend()
+    vectors = np.repeat(_COSINE_QUERY, len(_COSINE_RECORDS), axis=0)
+    populate(backend, _COSINE_RECORDS[::-1], vectors, model_name=_MODEL)
+    config = FlatIndexConfig()
+    cache = _build_faiss(tmp_path, backend, MetricType.COSINE, index_config=config)
+    index = cache._load_index(MetricType.COSINE, config)
+    search = index.search
+
+    def unsorted(*args, **kwargs):
+        distances, ids = search(*args, **kwargs)
+        return distances, np.sort(ids, axis=1)[:, ::-1]
+
+    monkeypatch.setattr(index, "search", unsorted)
+    (matches,) = cache.search(
+        _COSINE_QUERY,
+        k=3,
+        metric_type=MetricType.COSINE,
+        index_config=config,
+        search_mode=SearchMode.EXHAUSTIVE,
+    )
+    assert [match.concept_id for match in matches] == [1, 2, 3]
+    assert all(match.similarity == matches[0].similarity for match in matches)
+
+
+@pytest.mark.unit
+def test_interface_rejects_exhaustive_search_on_a_fresh_faiss_hnsw_cache(tmp_path):
+    backend = make_svec_backend()
+    populate(backend, _COSINE_RECORDS, _COSINE_VECS, model_name=_MODEL)
+    config = HNSWIndexConfig(metric_type=MetricType.COSINE, ef_search=32)
+    cache = _build_faiss(tmp_path, backend, MetricType.COSINE, index_config=config)
+    interface = EmbeddingReaderInterface(
+        model=_MODEL,
+        backend=backend,
+        metric_type=MetricType.COSINE,
+        faiss_cache_dir=str(tmp_path / "faiss_cache"),
+    )
+    record = backend.get_registered_model(model_name=_MODEL)
+    assert record is not None
+    assert cache.is_fresh(record, MetricType.COSINE, config)
+
+    with pytest.raises(UnsupportedIndexConfigError, match="Exhaustive search.*FAISS.*hnsw"):
+        interface.get_nearest_concepts(
+            _COSINE_QUERY, k=1, faiss_index_config=config, search_mode=SearchMode.EXHAUSTIVE
+        )
 
 
 @pytest.mark.unit

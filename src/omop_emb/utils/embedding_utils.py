@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import logging
 import warnings
-from collections.abc import Iterable
 from dataclasses import asdict, dataclass
-from typing import Self, overload
+from typing import overload
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -179,38 +178,6 @@ class NearestConceptMatch:
     def to_dict(self) -> dict:
         """Convert to a dictionary for serialization."""
         return asdict(self)
-
-
-KNN_TIE_BUFFER = 4
-
-
-class NearestConceptResult(tuple[NearestConceptMatch, ...]):
-    """The matches for one query, with status available even on an empty row.
-
-    ``is_complete`` means the row contains the requested number of matches.
-    ``used_exact_fallback`` means pgvector retried the query with an exact scan.
-    """
-
-    _requested_k: int
-    used_exact_fallback: bool
-
-    def __new__(
-        cls,
-        matches: Iterable[NearestConceptMatch],
-        k: int,
-        used_exact_fallback: bool = False,
-    ) -> Self:
-        result = super().__new__(cls, matches)
-        result._requested_k = k
-        result.used_exact_fallback = used_exact_fallback
-        return result
-
-    @property
-    def is_complete(self) -> bool:
-        return len(self) >= self._requested_k
-
-    def __getnewargs__(self) -> tuple[tuple[NearestConceptMatch, ...], int, bool]:
-        return tuple(self), self._requested_k, self.used_exact_fallback
 
 
 @overload

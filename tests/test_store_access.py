@@ -25,7 +25,7 @@ from omop_emb.backends import (
 from omop_emb.backends.base_backend import EmbeddingBackend
 from omop_emb.backends.db_utils import table_for
 from omop_emb.backends.index_config import FlatIndexConfig
-from omop_emb.config import BackendType, MetricType
+from omop_emb.config import BackendType, MetricType, SearchMode
 from omop_emb.model_registry.model_registry_orm import ModelRegistry
 from omop_emb.storage.embedding_bundle import export_bundle
 from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
@@ -407,6 +407,22 @@ def _assert_every_read_works_without_mutating_sql(store) -> None:
 
 def test_reader_runs_every_read_without_mutating_sql(tmp_path):
     _assert_every_read_works_without_mutating_sql(_populated_store(tmp_path))
+
+
+@pytest.mark.parametrize("mode", list(SearchMode))
+def test_flat_reader_returns_a_definitively_short_row_in_either_mode(tmp_path, mode):
+    with open_vector_store_reader(_populated_store(tmp_path)) as reader:
+        results = reader.get_nearest_concepts(
+            model_name=_MODEL,
+            metric_type=MetricType.COSINE,
+            query_embeddings=CONCEPT_EMBEDDINGS[:1],
+            concept_filter=EmbeddingConceptFilter(concept_ids=(HYPERTENSION_ID,)),
+            k=2,
+            search_mode=mode,
+        )
+
+    assert type(results) is tuple and type(results[0]) is tuple
+    assert [match.concept_id for match in results[0]] == [HYPERTENSION_ID]
 
 
 def test_reader_connection_refuses_writes_at_database_level(tmp_path):

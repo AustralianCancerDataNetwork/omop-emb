@@ -64,6 +64,7 @@ from omop_emb.config import (
     BackendType,
     IndexType,
     MetricType,
+    SearchMode,
     VectorPrecision,
 )
 from omop_emb.model_registry import EmbeddingModelRecord
@@ -143,6 +144,7 @@ class PGVectorEmbeddingBackend(EmbeddingBackend[type[PGEmbeddingTable]]):
                     VectorPrecision.FLOAT16: PGVECTOR_HALFVEC_MAX_DIMENSIONS,
                 },
                 max_scan_tuples=True,
+                exhaustive_search=True,
                 partial_domain_indexes=True,
             ),
         },
@@ -461,28 +463,31 @@ class PGVectorEmbeddingBackend(EmbeddingBackend[type[PGEmbeddingTable]]):
         query_embeddings: EmbeddingArray,
         concept_filter: EmbeddingConceptFilter | None = None,
         k: int = EmbeddingBackend.DEFAULT_K_NEAREST,
+        search_mode: SearchMode = SearchMode.APPROXIMATE,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         table = self._storage_table(model_record)
-        over_half_cast = model_record.index_config.casts_storage(
+        index_config = model_record.index_config
+        use_approximate_index = (
+            index_config.is_approximate and search_mode == SearchMode.APPROXIMATE
+        )
+        filtered = concept_filter is not None and not concept_filter.is_empty()
+        over_half_cast = use_approximate_index and index_config.casts_storage(
             self.storage_precision_of(model_record)
         )
-
-        has_partial_indexes = (
-            isinstance(model_record.index_config, HNSWIndexConfig)
-            and model_record.index_config.partial_domain_indexes
-        )
+        inline_single_domain = False
 
         with self.emb_session_factory.begin() as session:
-            if isinstance(model_record.index_config, HNSWIndexConfig):
+            if use_approximate_index and isinstance(index_config, HNSWIndexConfig):
                 self._configure_hnsw_scan(
                     session,
-                    ef_search=model_record.index_config.ef_search,
+                    ef_search=index_config.ef_search,
                     k=k,
-                    filtered=concept_filter is not None,
-                    max_scan_tuples=model_record.index_config.max_scan_tuples,
+                    filtered=filtered,
+                    max_scan_tuples=index_config.max_scan_tuples,
                 )
+                inline_single_domain = index_config.partial_domain_indexes
 
-            ann_rows = [
+            batches = [
                 query_nearest_concept_ids(
                     session=session,
                     embedding_table=table,
@@ -491,13 +496,26 @@ class PGVectorEmbeddingBackend(EmbeddingBackend[type[PGEmbeddingTable]]):
                     k=k,
                     concept_filter=concept_filter,
                     over_half_cast=over_half_cast,
-                    inline_single_domain=has_partial_indexes,
+                    inline_single_domain=inline_single_domain,
+                    has_approximate_index=index_config.is_approximate,
+                    search_mode=search_mode,
                 )
                 for query_embedding in query_embeddings
             ]
 
-        results = [
-            [
+        if use_approximate_index and filtered:
+            short_rows = sum(len(rows) < k for rows in batches)
+            if short_rows:
+                logger.warning(
+                    "Approximate filtered search returned fewer than %d matches for %d queries. "
+                    "More eligible concepts may exist. The hnsw.max_scan_tuples or "
+                    "hnsw.scan_mem_multiplier limit may have stopped the scan.",
+                    k,
+                    short_rows,
+                )
+
+        return tuple(
+            tuple(
                 NearestConceptMatch(
                     concept_id=int(row.concept_id),
                     similarity=float(
@@ -508,12 +526,10 @@ class PGVectorEmbeddingBackend(EmbeddingBackend[type[PGEmbeddingTable]]):
                     is_standard=bool(row.is_standard),
                     is_active=bool(row.is_valid),
                 )
-                for row in sorted(rows, key=lambda row: row.distance)
-            ]
-            for rows in ann_rows
-        ]
-
-        return tuple(tuple(r) for r in results)
+                for row in rows
+            )
+            for rows in batches
+        )
 
     # ------------------------------------------------------------------
     # Utility queries

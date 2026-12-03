@@ -59,6 +59,11 @@ class IndexConfig(ABC):
     def _validate_metric_type_after_init(self) -> None:
         """Raise ``ValueError`` if ``metric_type`` is invalid for this index."""
 
+    @property
+    @abstractmethod
+    def is_approximate(self) -> bool:
+        """Whether searching this index can miss closer neighbours."""
+
     def effective_precision(self, storage_precision: VectorPrecision) -> VectorPrecision:
         """Precision the index holds its vectors in.
 
@@ -237,6 +242,10 @@ class FlatIndexConfig(IndexConfig):
     index_type: IndexType = IndexType.FLAT
     metric_type: MetricType | None = None
 
+    @property
+    def is_approximate(self) -> bool:
+        return False
+
     def _validate_metric_type_after_init(self) -> None:
         """FLAT accepts any metric or none."""
 
@@ -284,6 +293,10 @@ class HNSWIndexConfig(IndexConfig):
     partial_domain_indexes: bool = False
     partial_valid_only: bool = False
     index_type: IndexType = IndexType.HNSW
+
+    @property
+    def is_approximate(self) -> bool:
+        return True
 
     def _build_settings(self, storage_precision: VectorPrecision) -> tuple[Any, ...]:
         return super()._build_settings(storage_precision) + (

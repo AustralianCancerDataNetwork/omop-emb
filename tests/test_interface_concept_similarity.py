@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from omop_emb.config import BackendType, MetricType
+from omop_emb.config import BackendType, MetricType, SearchMode
 from omop_emb.interface import EmbeddingReaderInterface, _resolve_k
 from omop_emb.utils.embedding_utils import NearestConceptMatch
 
@@ -206,3 +206,28 @@ class TestGetSimilarConcepts:
 
         assert [m.concept_id for m in result[0]] == [2, 3]
         assert backend.get_nearest_concepts.call_args.kwargs["k"] == 3
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("mode", list(SearchMode))
+@pytest.mark.parametrize("source", ["vectors", "texts", "concept_ids"])
+def test_interface_passes_search_mode_to_the_store(monkeypatch, source, mode):
+    backend = _make_backend()
+    backend.get_embeddings_by_concept_ids.return_value = {1: [1.0, 0.0]}
+    backend.get_nearest_concepts.return_value = (
+        (NearestConceptMatch(concept_id=2, similarity=0.9),),
+    )
+    interface = _make_interface(backend, MetricType.L2)
+    vectors = np.array([[1.0, 0.0]], dtype=np.float32)
+    kwargs = {} if mode == SearchMode.APPROXIMATE else {"search_mode": mode}
+
+    if source == "texts":
+        monkeypatch.setattr(interface, "generate_embeddings", lambda *args, **kwargs: vectors)
+        result = interface.get_nearest_concepts_from_query_texts("text", Mock(), **kwargs)
+    elif source == "concept_ids":
+        result = interface.get_similar_concepts(1, **kwargs)
+    else:
+        result = interface.get_nearest_concepts(vectors, **kwargs)
+
+    assert backend.get_nearest_concepts.call_args.kwargs["search_mode"] == mode
+    assert result == backend.get_nearest_concepts.return_value

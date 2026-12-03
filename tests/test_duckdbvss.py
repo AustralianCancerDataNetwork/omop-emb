@@ -9,8 +9,6 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from oa_configurator import physical_schema_of, qualified
-from sqlalchemy import text
 
 pytest.importorskip(
     "duckdb_sqlalchemy", reason="omop-emb[duckdbvss] not installed: skipping duckdbvss tests"
@@ -18,8 +16,9 @@ pytest.importorskip(
 
 from omop_emb.backends.base_backend import ConceptEmbeddingRecord
 from omop_emb.backends.duckdbvss.duckdbvss_backend import DuckDBVSSEmbeddingBackend
+from omop_emb.backends.duckdbvss.duckdbvss_sql import _build_knn_stmt
 from omop_emb.backends.index_config import FlatIndexConfig, HNSWIndexConfig
-from omop_emb.config import IndexType, MetricType
+from omop_emb.config import IndexType, MetricType, SearchMode
 from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
 from omop_emb.utils.errors import UnsupportedIndexConfigError
 
@@ -158,43 +157,95 @@ class TestDuckDBVSSHNSWBackend:
         )
         assert results[0][0].concept_id == DIABETES_ID
 
+    @pytest.mark.parametrize(
+        "indexed,filtered,mode",
+        [
+            (False, False, SearchMode.APPROXIMATE),
+            (True, False, SearchMode.APPROXIMATE),
+            (True, False, SearchMode.EXHAUSTIVE),
+            (True, True, SearchMode.APPROXIMATE),
+            (True, True, SearchMode.EXHAUSTIVE),
+        ],
+        ids=["flat", "hnsw", "exhaustive", "filtered-hnsw", "filtered-exhaustive"],
+    )
+    def test_distance_ties_at_the_cutoff(self, duckdbvss_backend, indexed, filtered, mode):
+        backend = duckdbvss_backend
+        backend.register_model(
+            model_name=MODEL_NAME, provider_type=PROVIDER_TYPE, dimensions=EMBEDDING_DIM
+        )
+        shuffled_ids = np.random.default_rng(82).permutation(np.arange(1, 41))
+        backend.upsert_embeddings(
+            model_name=MODEL_NAME,
+            records=[
+                ConceptEmbeddingRecord(int(cid), "Condition", "SNOMED", True, True)
+                for cid in shuffled_ids
+            ],
+            embeddings=np.repeat(QUERY_EMBEDDING, len(shuffled_ids), axis=0),
+        )
+        if indexed:
+            backend.rebuild_index(model_name=MODEL_NAME, index_config=self.HNSW_CONFIG)
+        concept_filter = EmbeddingConceptFilter(domains=("Condition",)) if filtered else None
+
+        def search():
+            (matches,) = backend.get_nearest_concepts(
+                model_name=MODEL_NAME,
+                metric_type=MetricType.L2,
+                query_embeddings=QUERY_EMBEDDING,
+                concept_filter=concept_filter,
+                k=5,
+                search_mode=mode,
+            )
+            return matches
+
+        first = search()
+        ids = [match.concept_id for match in first]
+        assert len(first) == 5
+        assert first == search()
+        assert ids == sorted(ids)
+
+        approximate = indexed and not filtered and mode == SearchMode.APPROXIMATE
+        assert (
+            self._knn_uses_hnsw_index(backend, search_mode=mode, concept_filter=concept_filter)
+            == approximate
+        )
+        if not approximate:
+            assert ids == [1, 2, 3, 4, 5]
+
     def _knn_uses_hnsw_index(
-        self, duckdbvss_backend: DuckDBVSSEmbeddingBackend, *, table_ref: str
+        self,
+        backend: DuckDBVSSEmbeddingBackend,
+        *,
+        search_mode: SearchMode = SearchMode.APPROXIMATE,
+        concept_filter: EmbeddingConceptFilter | None = None,
     ) -> bool:
-        """EXPLAIN a KNN query shaped like _build_knn_stmt's real one
-        (ORDER BY array_distance(...) LIMIT k) and report whether DuckDB's
-        planner actually used the HNSW index, rather than trusting that a
-        CREATE INDEX call alone guarantees it's used at query time."""
-        with duckdbvss_backend.emb_engine.connect() as conn:
-            conn.execute(text("SET hnsw_enable_experimental_persistence = true"))
-            plan_rows = conn.execute(
-                text(
-                    f"EXPLAIN SELECT concept_id, array_distance(embedding, [1.0, 0.0]::FLOAT[{EMBEDDING_DIM}]) AS distance FROM {table_ref} ORDER BY distance LIMIT 1"
-                )
-            ).fetchall()
+        """Check the plan for the statement built by the search path."""
+        record = registered_model(backend, MODEL_NAME)
+        stmt = _build_knn_stmt(
+            backend._storage_table(record),
+            QUERY_EMBEDDING[0].tolist(),
+            MetricType.L2,
+            k=5,
+            dimensions=EMBEDDING_DIM,
+            concept_filter=concept_filter,
+            has_approximate_index=record.index_config.is_approximate,
+            search_mode=search_mode,
+        )
+        with backend.emb_engine.connect() as conn:
+            compiled = stmt.compile(
+                dialect=conn.dialect,
+                schema_translate_map=conn.get_execution_options().get("schema_translate_map"),
+                render_schema_translate=True,
+            )
+            params = tuple(compiled.params[name] for name in compiled.positiontup or ())
+            plan_rows = conn.exec_driver_sql(f"EXPLAIN {compiled}", params).all()
         return any("HNSW Index:" in row[1] for row in plan_rows)
 
-    def test_knn_query_actually_uses_the_hnsw_index(
-        self, duckdbvss_backend: DuckDBVSSEmbeddingBackend
-    ):
-        """Regression guard for a silent fallback to a sequential scan: the
-        HNSW index must be the thing DuckDB's own query planner picks, not
-        merely present on the table."""
+    def test_flat_rebuild_query_no_longer_uses_hnsw_index(self, duckdbvss_backend):
         self._register_and_upsert(duckdbvss_backend)
-        record = registered_model(duckdbvss_backend, MODEL_NAME)
-        table_ref = qualified(
-            duckdbvss_backend.emb_engine,
-            record.storage_identifier,
-            physical_schema=physical_schema_of(duckdbvss_backend.emb_engine),
-        )
-
-        assert self._knn_uses_hnsw_index(duckdbvss_backend, table_ref=table_ref) is False
-
         duckdbvss_backend.rebuild_index(model_name=MODEL_NAME, index_config=self.HNSW_CONFIG)
-        assert self._knn_uses_hnsw_index(duckdbvss_backend, table_ref=table_ref) is True
-
         duckdbvss_backend.rebuild_index(model_name=MODEL_NAME, index_config=FlatIndexConfig())
-        assert self._knn_uses_hnsw_index(duckdbvss_backend, table_ref=table_ref) is False
+
+        assert not self._knn_uses_hnsw_index(duckdbvss_backend)
 
     def test_filtered_hnsw_query_returns_full_k(self, duckdbvss_backend: DuckDBVSSEmbeddingBackend):
         """Regression guard: DuckDB's built-in vss extension returns too few

@@ -58,6 +58,7 @@ from omop_emb.backends.index_naming import IndexNames
 from omop_emb.config import (
     PGVECTOR_VECTOR_MAX_DIMENSIONS,
     MetricType,
+    SearchMode,
     VectorColumnType,
     VectorPrecision,
 )
@@ -364,6 +365,16 @@ def delete_embedding_rows(
 # ---------------------------------------------------------------------------
 
 
+def _bypass_vector_index(session: Session) -> None:
+    """Disable HNSW while leaving parallel sequential scans available.
+
+    PostgreSQL needs an enabled scan path even when the connection normally
+    disables sequential scans. SET LOCAL restores both settings at transaction end.
+    """
+    session.execute(text("SET LOCAL enable_seqscan = on"))
+    session.execute(text("SET LOCAL enable_indexscan = off"))
+
+
 def query_nearest_concept_ids(
     session: Session,
     embedding_table: type[PGEmbeddingTable],
@@ -373,8 +384,11 @@ def query_nearest_concept_ids(
     concept_filter: EmbeddingConceptFilter | None = None,
     over_half_cast: bool = False,
     inline_single_domain: bool = False,
+    *,
+    has_approximate_index: bool,
+    search_mode: SearchMode = SearchMode.APPROXIMATE,
 ) -> Sequence[Row]:
-    """Run a pgvector ANN query for a single query vector.
+    """Run a pgvector nearest-neighbour query for a single query vector.
 
     Notes
     -----
@@ -403,29 +417,31 @@ def query_nearest_concept_ids(
         True if the model has partial domain indexes. A filter with exactly one
         domain is then written into the statement as an equality, so the
         database can choose that domain's partial index.
+    has_approximate_index : bool
+        Whether the embedding table has an approximate index to use or bypass.
+    search_mode : SearchMode, optional
+        Whether to let the index pick ties at the cutoff. Exhaustive search
+        on an indexed table bypasses the index for the current transaction.
 
     Returns
     -------
     Sequence[Row]
-        At most ``k`` rows ordered by distance with columns ``concept_id``,
-        ``domain_id``, ``vocabulary_id``, ``is_standard``, ``is_valid`` and
-        ``distance``.
+        At most ``k`` rows with columns ``concept_id``, ``domain_id``,
+        ``vocabulary_id``, ``is_standard``, ``is_valid`` and ``distance``.
+        An iterative index scan with relaxed ordering can return rows out
+        of distance order.
     """
     distance = get_distance(
         embedding_table, query_embedding, metric_type, over_half_cast=over_half_cast
     )
 
-    stmt = (
-        select(
-            embedding_table.concept_id,
-            embedding_table.domain_id,
-            embedding_table.vocabulary_id,
-            embedding_table.is_standard,
-            embedding_table.is_valid,
-            distance.label("distance"),
-        )
-        .order_by(distance)
-        .limit(k)
+    stmt = select(
+        embedding_table.concept_id,
+        embedding_table.domain_id,
+        embedding_table.vocabulary_id,
+        embedding_table.is_standard,
+        embedding_table.is_valid,
+        distance.label("distance"),
     )
 
     if concept_filter is not None:
@@ -437,7 +453,16 @@ def query_nearest_concept_ids(
             inline_single_domain=inline_single_domain,
         )
 
-    return session.execute(stmt).all()
+    if has_approximate_index and search_mode == SearchMode.APPROXIMATE:
+        # PostgreSQL can plan a second key with Incremental Sort over the index
+        # scan. Distance alone lets the index choose the ties at the cutoff.
+        stmt = stmt.order_by(distance)
+    else:
+        if has_approximate_index:
+            _bypass_vector_index(session)
+        stmt = stmt.order_by(distance, embedding_table.concept_id)
+
+    return session.execute(stmt.limit(k)).all()
 
 
 def installed_pgvector_version(session: Session) -> tuple[int, ...]:

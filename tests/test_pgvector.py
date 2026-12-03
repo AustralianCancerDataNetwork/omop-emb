@@ -28,7 +28,14 @@ from omop_emb.backends.base_backend import ConceptEmbeddingRecord, _open_writer
 from omop_emb.backends.index_config import FlatIndexConfig, HNSWIndexConfig
 from omop_emb.backends.index_naming import IndexNames
 from omop_emb.backends.pgvector import PGVectorEmbeddingBackend
-from omop_emb.config import BackendType, IndexType, MetricType, VectorColumnType, VectorPrecision
+from omop_emb.config import (
+    BackendType,
+    IndexType,
+    MetricType,
+    SearchMode,
+    VectorColumnType,
+    VectorPrecision,
+)
 from omop_emb.model_registry import ModelRegistry, RegistryManager, registry_reader_engine
 from omop_emb.model_registry.model_registry_orm import resolve_registry_physical_schema
 from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
@@ -117,6 +124,29 @@ def captured_statements(engine):
         sa_event.remove(engine, "before_cursor_execute", capture)
 
 
+@contextmanager
+def captured_knn_plans(engine):
+    plans: list[str] = []
+
+    def explain(_connection, cursor, statement, parameters, _context, _many):
+        if "<->" in statement and "order by" in statement.lower():
+            cursor.execute("EXPLAIN (ANALYZE, COSTS OFF) " + statement, parameters)
+            plans.append("\n".join(row[0] for row in cursor.fetchall()))
+
+    sa_event.listen(engine, "before_cursor_execute", explain)
+    try:
+        yield plans
+    finally:
+        sa_event.remove(engine, "before_cursor_execute", explain)
+
+
+def _favor_parallel_scan(conn):
+    conn.exec_driver_sql("SET LOCAL min_parallel_table_scan_size = 0")
+    conn.exec_driver_sql("SET LOCAL parallel_setup_cost = 0")
+    conn.exec_driver_sql("SET LOCAL parallel_tuple_cost = 0")
+    conn.exec_driver_sql("SET LOCAL max_parallel_workers_per_gather = 2")
+
+
 @pytest.mark.pgvector
 @pytest.mark.integration
 class TestPGVectorHNSWBackend:
@@ -125,6 +155,129 @@ class TestPGVectorHNSWBackend:
     HNSW_CONFIG = HNSWIndexConfig(
         metric_type=MetricType.L2, num_neighbors=4, ef_search=8, ef_construction=16
     )
+
+    @pytest.mark.parametrize(
+        "indexed, mode",
+        [
+            (False, SearchMode.APPROXIMATE),
+            (True, SearchMode.APPROXIMATE),
+            (True, SearchMode.EXHAUSTIVE),
+        ],
+        ids=["parallel-exact", "hnsw", "parallel-exhaustive-hnsw"],
+    )
+    def test_distance_ties_at_the_cutoff(self, pg_backend, indexed, mode, monkeypatch):
+        register_flat(pg_backend)
+        shuffled_ids = np.random.default_rng(82).permutation(np.arange(1, 13))
+        pg_backend.upsert_embeddings(
+            model_name=MODEL_NAME,
+            records=[
+                ConceptEmbeddingRecord(int(cid), "Condition", "SNOMED", True, True)
+                for cid in shuffled_ids
+            ],
+            embeddings=np.repeat(QUERY_EMBEDDING, len(shuffled_ids), axis=0),
+        )
+        if indexed:
+            pg_backend.rebuild_index(model_name=MODEL_NAME, index_config=self.HNSW_CONFIG)
+        index_names = pg_backend.physical_indexes(MODEL_NAME)
+        approximate = indexed and mode == SearchMode.APPROXIMATE
+
+        @sa_event.listens_for(pg_backend.emb_engine, "begin")
+        def select_plan(conn):
+            if not approximate:
+                _favor_parallel_scan(conn)
+
+        with pg_backend.emb_engine.connect() as conn, monkeypatch.context() as patch:
+            # Use the same database session before, during and after both searches.
+            patch.setitem(pg_backend.emb_session_factory.kw, "bind", conn)
+            if indexed:
+                conn.exec_driver_sql("SET enable_seqscan = off")
+            seqscan_before = conn.exec_driver_sql("SHOW enable_seqscan").scalar_one()
+            indexscan_before = conn.exec_driver_sql("SHOW enable_indexscan").scalar_one()
+            conn.commit()
+
+            with (
+                captured_knn_plans(pg_backend.emb_engine) as plans,
+                captured_statements(pg_backend.emb_engine) as statements,
+            ):
+                first, second = (
+                    self._hnsw_query(pg_backend, k=5, filtered=indexed, search_mode=mode)
+                    for _ in range(2)
+                )
+
+            assert conn.exec_driver_sql("SHOW enable_seqscan").scalar_one() == seqscan_before
+            assert conn.exec_driver_sql("SHOW enable_indexscan").scalar_one() == indexscan_before
+        expected_bypasses = 2 if indexed and mode == SearchMode.EXHAUSTIVE else 0
+        assert statements.count("set local enable_seqscan = on") == expected_bypasses
+        assert statements.count("set local enable_indexscan = off") == expected_bypasses
+
+        ids = [match.concept_id for match in first]
+        assert len(first) == 5
+        assert first == second
+        assert ids == sorted(ids)
+        assert len(plans) == 2
+        if approximate:
+            (index_name,) = index_names
+            assert all(f"Index Scan using {index_name}" in plan for plan in plans)
+        else:
+            assert ids == [1, 2, 3, 4, 5]
+            assert all("Gather" in plan for plan in plans)
+            assert all("CTE Scan" not in plan for plan in plans)
+            assert all(re.search(r"Workers Launched: [1-9]", plan) for plan in plans)
+            assert all(index_name not in plan for index_name in index_names for plan in plans)
+
+    def test_search_modes_on_filtered_hnsw_with_a_low_scan_cap(self, pg_backend, caplog):
+        if not pg_backend._supports_iterative_scan:
+            pytest.skip("pgvector below 0.8.0")
+        register_flat(pg_backend)
+        offsets = np.linspace(0, 1, 256, dtype=np.float32)
+        vectors = np.column_stack((offsets, np.zeros_like(offsets)))
+        vectors[-16:, 0] += 10
+        pg_backend.upsert_embeddings(
+            model_name=MODEL_NAME,
+            records=[
+                ConceptEmbeddingRecord(i, "Drug" if i <= 240 else "Condition", "SNOMED", True, True)
+                for i in range(1, 257)
+            ],
+            embeddings=vectors,
+        )
+        pg_backend.rebuild_index(
+            model_name=MODEL_NAME, index_config=replace(self.HNSW_CONFIG, max_scan_tuples=1)
+        )
+        (index_name,) = pg_backend.physical_indexes(MODEL_NAME)
+
+        def favor_index(conn):
+            conn.exec_driver_sql("SET LOCAL enable_seqscan = off")
+            conn.exec_driver_sql("SET LOCAL jit = off")
+
+        def search(mode):
+            (matches,) = pg_backend.get_nearest_concepts(
+                model_name=MODEL_NAME,
+                metric_type=MetricType.L2,
+                k=3,
+                query_embeddings=vectors[[0]],
+                concept_filter=EmbeddingConceptFilter(domains=("Condition",)),
+                search_mode=mode,
+            )
+            return matches
+
+        with captured_knn_plans(pg_backend.emb_engine) as plans:
+            sa_event.listen(pg_backend.emb_engine, "begin", favor_index)
+            try:
+                approximate = search(SearchMode.APPROXIMATE)
+            finally:
+                sa_event.remove(pg_backend.emb_engine, "begin", favor_index)
+            assert len(approximate) < 3
+            assert "hnsw.max_scan_tuples" in caplog.text
+            assert "hnsw.scan_mem_multiplier" in caplog.text
+            caplog.clear()
+
+            exhaustive = search(SearchMode.EXHAUSTIVE)
+            assert [match.concept_id for match in exhaustive] == [241, 242, 243]
+            assert not caplog.records
+
+        approximate_plan, exhaustive_plan = plans
+        assert f"Index Scan using {index_name}" in approximate_plan
+        assert index_name not in exhaustive_plan
 
     def test_rebuild_index_keeps_storage_identifier(self, pg_backend: PGVectorEmbeddingBackend):
         """Rebuilding from FLAT to HNSW keeps the same physical table name."""
@@ -256,13 +409,21 @@ class TestPGVectorHNSWBackend:
         assert f"set local hnsw.ef_search = {self.HNSW_CONFIG.ef_search}" in statements
         assert ef_search_after == "40"
 
-    def _hnsw_query(self, backend: PGVectorEmbeddingBackend, *, k: int, filtered: bool):
+    def _hnsw_query(
+        self,
+        backend: PGVectorEmbeddingBackend,
+        *,
+        k: int,
+        filtered: bool,
+        search_mode: SearchMode = SearchMode.APPROXIMATE,
+    ):
         return backend.get_nearest_concepts(
             model_name=MODEL_NAME,
             metric_type=MetricType.L2,
             query_embeddings=QUERY_EMBEDDING,
             concept_filter=EmbeddingConceptFilter(domains=("Condition",)) if filtered else None,
             k=k,
+            search_mode=search_mode,
         )[0]
 
     @pytest.mark.parametrize("filtered", [False, True])

@@ -24,7 +24,7 @@ from omop_emb.backends.sqlitevec.sqlitevec_sql import (
     declared_metric,
     recreate_vec0,
 )
-from omop_emb.config import BackendType, MetricType, VectorPrecision
+from omop_emb.config import BackendType, MetricType, SearchMode, VectorPrecision
 from omop_emb.model_registry import RegistryManager, registry_writer_engine
 from omop_emb.model_registry.model_registry_orm import ModelRegistry
 from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
@@ -58,6 +58,35 @@ class TestSQLiteVecEmbeddingBackend(SharedBackendTests):
 @pytest.mark.unit
 class TestSQLiteVecSpecific:
     """SQLiteVec-specific behaviour not covered by the shared suite."""
+
+    def test_search_orders_matches_after_vec0_retrieval(self, svec_backend, monkeypatch):
+        register_flat(svec_backend)
+        svec_backend.upsert_embeddings(
+            model_name=MODEL_NAME,
+            records=CONCEPT_RECORDS[2::-1],
+            embeddings=np.array([[0.0, 1.0], [1.0, 0.0], [1.0, 0.0]], dtype=np.float32),
+        )
+        from omop_emb.backends.sqlitevec import sqlitevec_backend
+
+        query = sqlitevec_backend.query_knn_batch
+
+        def unsorted_rows(*args, **kwargs):
+            return [
+                sorted(rows, key=lambda row: row.concept_id, reverse=True)
+                for rows in query(*args, **kwargs)
+            ]
+
+        monkeypatch.setattr(sqlitevec_backend, "query_knn_batch", unsorted_rows)
+        (matches,) = svec_backend.get_nearest_concepts(
+            model_name=MODEL_NAME,
+            metric_type=MetricType.COSINE,
+            query_embeddings=np.array([[1.0, 0.0]], dtype=np.float32),
+            k=3,
+            search_mode=SearchMode.EXHAUSTIVE,
+        )
+
+        assert [match.concept_id for match in matches] == [1, 2, 3]
+        assert matches[0].similarity == matches[1].similarity > matches[2].similarity
 
     def test_storage_precision_is_float32_with_or_without_a_recorded_one(
         self, svec_backend: SQLiteVecEmbeddingBackend

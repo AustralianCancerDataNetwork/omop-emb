@@ -48,7 +48,7 @@ from omop_emb.backends.base_backend import (
     EmbeddingStoreReader,
 )
 from omop_emb.backends.index_config import IndexConfig
-from omop_emb.config import BackendType, MetricType, VectorPrecision
+from omop_emb.config import BackendType, MetricType, SearchMode, VectorPrecision
 from omop_emb.utils.cdm import (
     CDMSessionFactory,
     count_missing_concepts,
@@ -276,6 +276,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         concept_filter: EmbeddingConceptFilter | None = None,
         k: int | None = None,
         faiss_index_config: IndexConfig | None = None,
+        search_mode: SearchMode = SearchMode.APPROXIMATE,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         """Return nearest stored concepts for each query embedding row.
 
@@ -284,16 +285,28 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         query_embedding : ndarray
             Shape ``(Q, D)``, Q query vectors of dimension D.  D must match the embedding dimension for the registered model.
         concept_filter : EmbeddingConceptFilter, optional
-            In-DB pre-filter applied during KNN (domain, vocabulary, standard).
+            Restricts which concepts can appear in the results.
         k : int, optional
             Number of nearest neighbors (defaults to interface-level *k*).
+        faiss_index_config : IndexConfig, optional
+            Required if a FAISS cache is configured on this interface.
+        search_mode : SearchMode, optional
+            ``APPROXIMATE`` (default) lets an approximate index select the
+            matches. ``EXHAUSTIVE`` evaluates every eligible vector and raises
+            if the selected index cannot be bypassed. FLAT indexes and
+            filtered DuckDB queries are always exhaustive.
 
         Returns
         -------
         Tuple[Tuple[NearestConceptMatch, ...], ...]
-            Shape ``(Q, ≤k)``. A row has fewer than *k* entries only when fewer
-            than *k* stored concepts exist that match *concept_filter* (or
-            exist at all). ``domain_id``, ``vocabulary_id``, ``is_standard``,
+            Shape ``(Q, ≤k)``. Each row is ordered by descending similarity,
+            then ascending concept ID. A short row in exhaustive search means
+            fewer than *k* eligible concepts exist. An approximate search may
+            return a short row even if more eligible concepts exist.
+            Exhaustive pgvector and DuckDB queries choose the lowest concept
+            IDs when a distance tie crosses the cutoff. Approximate indexes
+            choose which tied matches reach the cutoff.
+            ``domain_id``, ``vocabulary_id``, ``is_standard``,
             and ``is_active`` are always populated from the embedding table.
             ``concept_name`` is ``None`` if no CDM engine was provided to the
             interface.
@@ -323,6 +336,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
                     faiss_index_config,
                     concept_filter=concept_filter,
                     backend=self._backend,
+                    search_mode=search_mode,
                 )
                 return self._enrich(raw)
 
@@ -332,6 +346,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
             query_embeddings=query_embedding,
             concept_filter=concept_filter,
             k=effective_k,
+            search_mode=search_mode,
         )
         return self._enrich(raw)
 
@@ -344,6 +359,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         batch_size: int | None = None,
         k: int | None = None,
         faiss_index_config: IndexConfig | None = None,
+        search_mode: SearchMode = SearchMode.APPROXIMATE,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         """Embed *query_texts* then search for nearest concepts."""
         if model_backend is None:
@@ -363,6 +379,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
             concept_filter=concept_filter,
             k=k,
             faiss_index_config=faiss_index_config,
+            search_mode=search_mode,
         )
 
     def get_embeddings_by_concept_ids(
@@ -381,6 +398,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         *,
         concept_filter: EmbeddingConceptFilter | None = None,
         faiss_index_config: IndexConfig | None = None,
+        search_mode: SearchMode = SearchMode.APPROXIMATE,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         """Return nearest stored concepts for one or more already-embedded concepts.
 
@@ -400,9 +418,11 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
             Number of nearest neighbours to return per query concept (defaults
             to interface-level *k*).
         concept_filter : EmbeddingConceptFilter, optional
-            In-DB pre-filter applied during KNN (domain, vocabulary, standard).
+            Restricts which concepts can appear in the results.
         faiss_index_config : IndexConfig, optional
             Required only if a FAISS cache is configured on this interface.
+        search_mode : SearchMode, optional
+            Search mode passed through to :meth:`get_nearest_concepts`.
 
         Returns
         -------
@@ -433,6 +453,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
             concept_filter=concept_filter,
             k=effective_k + 1,  # +1 because we filter out the query concept itself from results
             faiss_index_config=faiss_index_config,
+            search_mode=search_mode,
         )
         return tuple(
             tuple(m for m in matches if m.concept_id != cid)[:effective_k]
@@ -1019,6 +1040,7 @@ class EmbeddingWriterInterface(EmbeddingReaderInterface[EmbeddingBackend]):
         batch_size: int | None = None,
         k: int | None = None,
         faiss_index_config: IndexConfig | None = None,
+        search_mode: SearchMode = SearchMode.APPROXIMATE,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         return super().get_nearest_concepts_from_query_texts(
             query_texts=query_texts,
@@ -1027,4 +1049,5 @@ class EmbeddingWriterInterface(EmbeddingReaderInterface[EmbeddingBackend]):
             batch_size=batch_size,
             k=k,
             faiss_index_config=faiss_index_config,
+            search_mode=search_mode,
         )

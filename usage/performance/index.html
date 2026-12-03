@@ -952,8 +952,8 @@
 </tr>
 <tr>
 <td><code>hnsw.max_scan_tuples</code> (per model, pgvector only, <code>maintenance set-ef-search --max-scan-tuples</code>)</td>
-<td>How many rows a filtered query reads from the index before it stops, 20,000 by default. A selective filter that cannot find <code>k</code> matches within that many rows returns fewer than <code>k</code>, sometimes none.</td>
-<td>The server default. Raise it (for example to 100,000) when selective filters return too few rows, at the cost of a slower query for those filters.</td>
+<td>Limits how many rows a filtered iterative scan visits. The scan can also stop at the memory cap set by <code>hnsw.scan_mem_multiplier</code>.</td>
+<td>The server default of 20,000. Raise it (for example to 100,000) when selective filters return too few rows, at the cost of a slower query for those filters. For frequent single-domain filters, use partial indexes.</td>
 </tr>
 <tr>
 <td>Per-domain partial indexes (<code>--partial-domain-indexes</code>, needs a rebuild, pgvector only)</td>
@@ -967,6 +967,7 @@
 </tr>
 </tbody>
 </table>
+<p>The default approximate search may return fewer than <code>k</code> neighbours even when more eligible concepts exist. Use <code>SearchMode.EXHAUSTIVE</code> when you need to evaluate every eligible vector. A short exhaustive result means the eligible set contains fewer than <code>k</code> concepts. Filtered DuckDB queries always pay the cost of an exhaustive scan.</p>
 <p>A Docker Compose service for a store above 100,000 vectors:</p>
 <div class="highlight"><pre><span></span><code><span class="nt">omop-emb-db</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">image</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">pgvector/pgvector:pg18</span>

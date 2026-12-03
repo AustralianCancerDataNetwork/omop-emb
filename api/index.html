@@ -1102,6 +1102,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#omop_emb.IndexConfig.is_approximate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        is_approximate
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#omop_emb.IndexConfig.effective_precision" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1227,6 +1238,17 @@
     <span class="md-ellipsis">
       
         MetricType
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#omop_emb.SearchMode" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        SearchMode
       
     </span>
   </a>
@@ -2391,6 +2413,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#omop_emb.IndexConfig.is_approximate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        is_approximate
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#omop_emb.IndexConfig.effective_precision" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2516,6 +2549,17 @@
     <span class="md-ellipsis">
       
         MetricType
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#omop_emb.SearchMode" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        SearchMode
       
     </span>
   </a>
@@ -5243,6 +5287,7 @@ a second copy and, on pgvector, an exclusive lock on the table.</p>
     <span class="n">query_embeddings</span><span class="p">:</span> <span class="n">EmbeddingArray</span><span class="p">,</span>
     <span class="n">concept_filter</span><span class="p">:</span> <span class="n">EmbeddingConceptFilter</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">k</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">DEFAULT_K_NEAREST</span><span class="p">,</span>
+    <span class="n">search_mode</span><span class="p">:</span> <span class="n">SearchMode</span> <span class="o">=</span> <span class="n">SearchMode</span><span class="o">.</span><span class="n">APPROXIMATE</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="n">NearestConceptMatch</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span> <span class="o">...</span><span class="p">]</span>
 </code></pre></div>
 
@@ -5326,8 +5371,8 @@ exactly, or be any backend-supported metric for FLAT.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Constraints applied during retrieval (domain, vocabulary, standard
-flag, concept ID allowlist, result limit).</p>
+                <p>Constraints on eligible concepts, including domain, vocabulary,
+status and allowed concept IDs.</p>
               </div>
             </td>
             <td>
@@ -5348,6 +5393,25 @@ flag, concept ID allowlist, result limit).</p>
             </td>
             <td>
                   <code><span title="omop_emb.backends.base_backend.EmbeddingBackend.DEFAULT_K_NEAREST">DEFAULT_K_NEAREST</span></code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>search_mode</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="SearchMode (omop_emb.config.SearchMode)" href="#omop_emb.SearchMode">SearchMode</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Defaults to <code>APPROXIMATE</code>, allowing an approximate index to
+select the matches. <code>EXHAUSTIVE</code> evaluates every eligible
+vector. FLAT indexes and filtered DuckDB queries are always
+exhaustive.</p>
+              </div>
+            </td>
+            <td>
+                  <code><span title="omop_emb.config.SearchMode.APPROXIMATE">APPROXIMATE</span></code>
             </td>
           </tr>
       </tbody>
@@ -5375,8 +5439,13 @@ flag, concept ID allowlist, result limit).</p>
             <td>
               <div class="doc-md-description">
                 <p>Shape <code>(Q, &lt;=K)</code>. Outer tuple is one entry per query vector;
-inner tuple contains up to <code>k</code> matches ordered by similarity
-descending.</p>
+inner tuple contains up to <code>k</code> matches ordered by descending
+similarity and ascending concept ID for ties. On an exhaustive
+path, a short row means fewer than <code>k</code> stored concepts meet the
+filter. On an approximate path, more eligible concepts may exist.
+Exhaustive pgvector and DuckDB queries select the lowest concept
+IDs at a distance tie across the cutoff. Approximate indexes
+choose which tied matches reach the cutoff.</p>
               </div>
             </td>
           </tr>
@@ -5402,6 +5471,16 @@ descending.</p>
                 <p>If <code>query_embeddings</code> is not 2-D, has the wrong dimensionality or
 contains NaN or infinite values, or the metric is incompatible
 with the model.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="omop_emb.utils.errors.UnsupportedIndexConfigError">UnsupportedIndexConfigError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If the store cannot use the requested search mode.</p>
               </div>
             </td>
           </tr>
@@ -6466,6 +6545,31 @@ accept an explicit value depends on the backend, see
 
 
 
+<div class="doc doc-object doc-attribute">
+
+
+
+<h3 id="omop_emb.IndexConfig.is_approximate" class="doc doc-heading">
+            <span class="doc doc-object-name doc-attribute-name">is_approximate</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-abstractmethod"><code>abstractmethod</code></small>
+      <small class="doc doc-label doc-label-property"><code>property</code></small>
+  </span>
+
+</h3>
+<div class="doc-signature highlight"><pre><span></span><code><span class="n">is_approximate</span><span class="p">:</span> <span class="nb">bool</span>
+</code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Whether searching this index can miss closer neighbours.</p>
+
+    </div>
+
+</div>
+
 
 
 
@@ -7246,6 +7350,54 @@ JACCARD
 
 
 
+<h2 id="omop_emb.SearchMode" class="doc doc-heading">
+            <span class="doc doc-object-name doc-class-name">SearchMode</span>
+
+
+</h2>
+
+
+    <div class="doc doc-contents ">
+            <p class="doc doc-class-bases">
+              Bases: <code><span title="enum.StrEnum">StrEnum</span></code></p>
+
+
+
+        <p>Choose whether nearest-neighbour search may use an approximate index.</p>
+
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-class">
+
+
+
 <h2 id="omop_emb.EmbeddingReaderInterface" class="doc doc-heading">
             <span class="doc doc-object-name doc-class-name">EmbeddingReaderInterface</span>
 
@@ -7638,6 +7790,7 @@ least one stored embedding.</p>
     <span class="n">concept_filter</span><span class="p">:</span> <span class="n">EmbeddingConceptFilter</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">k</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">faiss_index_config</span><span class="p">:</span> <span class="n">IndexConfig</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">search_mode</span><span class="p">:</span> <span class="n">SearchMode</span> <span class="o">=</span> <span class="n">SearchMode</span><span class="o">.</span><span class="n">APPROXIMATE</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="n">NearestConceptMatch</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span> <span class="o">...</span><span class="p">]</span>
 </code></pre></div>
 
@@ -7687,7 +7840,7 @@ least one stored embedding.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>In-DB pre-filter applied during KNN (domain, vocabulary, standard).</p>
+                <p>Restricts which concepts can appear in the results.</p>
               </div>
             </td>
             <td>
@@ -7708,6 +7861,46 @@ least one stored embedding.</p>
             </td>
             <td>
                   <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>faiss_index_config</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="IndexConfig
+
+
+  
+      dataclass
+   (omop_emb.backends.index_config.IndexConfig)" href="#omop_emb.IndexConfig">IndexConfig</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Required if a FAISS cache is configured on this interface.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>search_mode</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="SearchMode (omop_emb.config.SearchMode)" href="#omop_emb.SearchMode">SearchMode</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p><code>APPROXIMATE</code> (default) lets an approximate index select the
+matches. <code>EXHAUSTIVE</code> evaluates every eligible vector and raises
+if the selected index cannot be bypassed. FLAT indexes and
+filtered DuckDB queries are always exhaustive.</p>
+              </div>
+            </td>
+            <td>
+                  <code><span title="omop_emb.config.SearchMode.APPROXIMATE">APPROXIMATE</span></code>
             </td>
           </tr>
       </tbody>
@@ -7734,9 +7927,14 @@ least one stored embedding.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Shape <code>(Q, ≤k)</code>. A row has fewer than <em>k</em> entries only when fewer
-than <em>k</em> stored concepts exist that match <em>concept_filter</em> (or
-exist at all). <code>domain_id</code>, <code>vocabulary_id</code>, <code>is_standard</code>,
+                <p>Shape <code>(Q, ≤k)</code>. Each row is ordered by descending similarity,
+then ascending concept ID. A short row in exhaustive search means
+fewer than <em>k</em> eligible concepts exist. An approximate search may
+return a short row even if more eligible concepts exist.
+Exhaustive pgvector and DuckDB queries choose the lowest concept
+IDs when a distance tie crosses the cutoff. Approximate indexes
+choose which tied matches reach the cutoff.
+<code>domain_id</code>, <code>vocabulary_id</code>, <code>is_standard</code>,
 and <code>is_active</code> are always populated from the embedding table.
 <code>concept_name</code> is <code>None</code> if no CDM engine was provided to the
 interface.</p>
@@ -7767,6 +7965,7 @@ interface.</p>
     <span class="n">batch_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">k</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">faiss_index_config</span><span class="p">:</span> <span class="n">IndexConfig</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">search_mode</span><span class="p">:</span> <span class="n">SearchMode</span> <span class="o">=</span> <span class="n">SearchMode</span><span class="o">.</span><span class="n">APPROXIMATE</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="n">NearestConceptMatch</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span> <span class="o">...</span><span class="p">]</span>
 </code></pre></div>
 
@@ -7793,6 +7992,7 @@ interface.</p>
     <span class="o">*</span><span class="p">,</span>
     <span class="n">concept_filter</span><span class="p">:</span> <span class="n">EmbeddingConceptFilter</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">faiss_index_config</span><span class="p">:</span> <span class="n">IndexConfig</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">search_mode</span><span class="p">:</span> <span class="n">SearchMode</span> <span class="o">=</span> <span class="n">SearchMode</span><span class="o">.</span><span class="n">APPROXIMATE</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="n">NearestConceptMatch</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span> <span class="o">...</span><span class="p">]</span>
 </code></pre></div>
 
@@ -7866,7 +8066,7 @@ to interface-level <em>k</em>).</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>In-DB pre-filter applied during KNN (domain, vocabulary, standard).</p>
+                <p>Restricts which concepts can appear in the results.</p>
               </div>
             </td>
             <td>
@@ -7892,6 +8092,22 @@ to interface-level <em>k</em>).</p>
             </td>
             <td>
                   <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>search_mode</code>
+            </td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="SearchMode (omop_emb.config.SearchMode)" href="#omop_emb.SearchMode">SearchMode</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Search mode passed through to :meth:<code>get_nearest_concepts</code>.</p>
+              </div>
+            </td>
+            <td>
+                  <code><span title="omop_emb.config.SearchMode.APPROXIMATE">APPROXIMATE</span></code>
             </td>
           </tr>
       </tbody>

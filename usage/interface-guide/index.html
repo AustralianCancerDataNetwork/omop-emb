@@ -1371,6 +1371,7 @@
 </code></pre></div>
 <h3 id="query-nearest-concepts">Query nearest concepts</h3>
 <div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">omop_emb</span><span class="w"> </span><span class="kn">import</span> <span class="n">SearchMode</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">omop_emb.utils.embedding_utils</span><span class="w"> </span><span class="kn">import</span> <span class="n">EmbeddingConceptFilter</span>
 
 <span class="n">query_vec</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="o">...</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>  <span class="c1"># shape (Q, D)</span>
@@ -1378,6 +1379,7 @@
 <span class="n">results</span> <span class="o">=</span> <span class="n">reader</span><span class="o">.</span><span class="n">get_nearest_concepts</span><span class="p">(</span>
     <span class="n">query_embedding</span><span class="o">=</span><span class="n">query_vec</span><span class="p">,</span>
     <span class="n">k</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span>
+    <span class="n">search_mode</span><span class="o">=</span><span class="n">SearchMode</span><span class="o">.</span><span class="n">EXHAUSTIVE</span><span class="p">,</span>
     <span class="n">concept_filter</span><span class="o">=</span><span class="n">EmbeddingConceptFilter</span><span class="p">(</span>
         <span class="n">require_standard</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
         <span class="n">domains</span><span class="o">=</span><span class="p">(</span><span class="s2">&quot;Condition&quot;</span><span class="p">,</span> <span class="s2">&quot;Drug&quot;</span><span class="p">),</span>
@@ -1387,6 +1389,8 @@
 <span class="c1"># results: tuple[tuple[NearestConceptMatch, ...], ...], one inner tuple per query row</span>
 </code></pre></div>
 <p>Embedding arrays are <code>EmbeddingArray</code>s: 2-D arrays of shape <code>(N, D)</code>, with one vector per row and <code>D</code> the model's dimensionality. Every entry point (upsert, backend and FAISS queries, embedding-model output) converts them to float32 and raises <code>ValueError</code> for a 1-D array, a wrong width, or NaN or infinite values. A single query vector must be passed as a one-row matrix, for example <code>vector[None, :]</code>.</p>
+<p>Pass <code>SearchMode.APPROXIMATE</code> (the default) to allow an approximate index to select neighbours. A short result may mean the index found only some of the eligible concepts. Pass <code>SearchMode.EXHAUSTIVE</code> to evaluate every eligible vector. A short result in exhaustive search means fewer than <code>k</code> eligible concepts exist. FLAT indexes and filtered DuckDB queries are always exhaustive. If a fresh FAISS cache serves the query, exhaustive search requires a FLAT FAISS index.</p>
+<p>Results are ordered by decreasing similarity, with lower concept IDs first when scores tie. Exhaustive queries in pgvector and DuckDB return the lowest concept IDs when a tie crosses the cutoff. Approximate queries are reproducible for a given index state. Their index chooses which tied concepts reach the cutoff. SQLite's vec0 and FAISS also choose which tied concepts reach the cutoff on their FLAT paths.</p>
 <h3 id="query-similar-concepts">Query similar concepts</h3>
 <p>Find neighbours of concepts that are already embedded, without fetching and
 passing a raw vector yourself. The query concept is excluded from its own
@@ -1439,7 +1443,7 @@ into <code>get_nearest_concepts</code>.</p>
 <p><code>EmbeddingReaderInterface</code> itself has no fallback for <code>faiss_cache_dir</code>; pass it explicitly, or read it off the resolved vector store yourself (<code>resolved.faiss_cache_dir</code>, see <a href="../configuration/">Configuration Reference</a>). The <code>embeddings search</code> CLI command does exactly that, falling back to the configured value when <code>--faiss-cache-dir</code> is omitted.</p>
 <hr />
 <h2 id="embeddingconceptfilter">EmbeddingConceptFilter</h2>
-<p><code>EmbeddingConceptFilter</code> is an in-database pre-filter applied during KNN search. All filtering happens before the nearest-neighbour step: only matching concepts are candidates. To limit the number of KNN results returned, pass <code>k</code> to <code>get_nearest_concepts</code>/<code>get_similar_concepts</code>.</p>
+<p><code>EmbeddingConceptFilter</code> limits which concepts can appear in the results. An exhaustive search evaluates every eligible concept, while a pgvector HNSW search applies the filter to the candidates retrieved from the index. To limit the number of results returned, pass <code>k</code> to <code>get_nearest_concepts</code> or <code>get_similar_concepts</code>.</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">omop_emb.utils.embedding_utils</span><span class="w"> </span><span class="kn">import</span> <span class="n">EmbeddingConceptFilter</span>
 
 <span class="n">concept_filter</span> <span class="o">=</span> <span class="n">EmbeddingConceptFilter</span><span class="p">(</span>

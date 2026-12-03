@@ -122,7 +122,7 @@ class DuckDBVSSEmbeddingBackend(EmbeddingBackend[type[DuckDBVSSEmbeddingTable]])
 
     A filtered KNN query against an HNSW-indexed table always exact-scans
     the filtered rows instead of using the index (see
-    ``duckdbvss_sql._build_exact_scan_stmt``): DuckDB's built-in
+    ``duckdbvss_sql._build_knn_stmt``): DuckDB's built-in
     ``vss`` extension returns too few rows, often zero, on filtered queries
     regardless of ``ef_search``, with no tunable fix.
 

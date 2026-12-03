@@ -164,8 +164,9 @@ class TestDuckDBVSSHNSWBackend:
             (True, False, SearchMode.APPROXIMATE),
             (True, False, SearchMode.EXHAUSTIVE),
             (True, True, SearchMode.APPROXIMATE),
+            (True, True, SearchMode.EXHAUSTIVE),
         ],
-        ids=["flat", "hnsw", "exhaustive", "filtered-hnsw"],
+        ids=["flat", "hnsw", "exhaustive", "filtered-hnsw", "filtered-exhaustive"],
     )
     def test_distance_ties_at_the_cutoff(self, duckdbvss_backend, indexed, filtered, mode):
         backend = duckdbvss_backend

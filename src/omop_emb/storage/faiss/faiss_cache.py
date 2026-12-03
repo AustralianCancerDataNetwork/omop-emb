@@ -99,6 +99,10 @@ class IVFFlatIndexConfig(IndexConfig):
     n_lists: int = 100
     n_probe: int = 10
 
+    @property
+    def is_approximate(self) -> bool:
+        return True
+
     def _validate_metric_type_after_init(self) -> None:
         raise NotImplementedError("IVFFlatIndexConfig is currently not supported")
 
@@ -129,6 +133,10 @@ class IVFPQIndexConfig(IndexConfig):
     n_subquantizers: int = 8
     n_bits: int = 8
     n_probe: int = 10
+
+    @property
+    def is_approximate(self) -> bool:
+        return True
 
     def _validate_metric_type_after_init(self) -> None:
         raise NotImplementedError("IVFPQIndexConfig is currently not supported")

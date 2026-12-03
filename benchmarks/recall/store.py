@@ -125,8 +125,6 @@ class Store:
         """The exact nearest concepts, by a scan of every row that passes the filter."""
         with Session(self.engine) as session:
             session.execute(text("SET LOCAL transaction_read_only = on"))
-            if self.record.index_config.is_approximate:
-                self.backend._bypass_vector_index(session)
             rows = query_nearest_concept_ids(
                 session,
                 self.table,

@@ -365,6 +365,16 @@ def delete_embedding_rows(
 # ---------------------------------------------------------------------------
 
 
+def _bypass_vector_index(session: Session) -> None:
+    """Disable HNSW while leaving parallel sequential scans available.
+
+    PostgreSQL needs an enabled scan path even when the connection normally
+    disables sequential scans. SET LOCAL restores both settings at transaction end.
+    """
+    session.execute(text("SET LOCAL enable_seqscan = on"))
+    session.execute(text("SET LOCAL enable_indexscan = off"))
+
+
 def query_nearest_concept_ids(
     session: Session,
     embedding_table: type[PGEmbeddingTable],
@@ -375,7 +385,7 @@ def query_nearest_concept_ids(
     over_half_cast: bool = False,
     inline_single_domain: bool = False,
     *,
-    has_approximate_index: bool = True,
+    has_approximate_index: bool,
     search_mode: SearchMode = SearchMode.APPROXIMATE,
 ) -> Sequence[Row]:
     """Run a pgvector nearest-neighbour query for a single query vector.
@@ -407,12 +417,11 @@ def query_nearest_concept_ids(
         True if the model has partial domain indexes. A filter with exactly one
         domain is then written into the statement as an equality, so the
         database can choose that domain's partial index.
-    has_approximate_index : bool, optional
+    has_approximate_index : bool
         Whether the embedding table has an approximate index to use or bypass.
     search_mode : SearchMode, optional
-        Whether to let the index pick ties at the cutoff. For exhaustive
-        search on an indexed table, the caller must first disable index scans
-        and enable sequential scans for the transaction.
+        Whether to let the index pick ties at the cutoff. Exhaustive search
+        on an indexed table bypasses the index for the current transaction.
 
     Returns
     -------
@@ -449,6 +458,8 @@ def query_nearest_concept_ids(
         # scan. Distance alone lets the index choose the ties at the cutoff.
         stmt = stmt.order_by(distance)
     else:
+        if has_approximate_index:
+            _bypass_vector_index(session)
         stmt = stmt.order_by(distance, embedding_table.concept_id)
 
     return session.execute(stmt.limit(k)).all()

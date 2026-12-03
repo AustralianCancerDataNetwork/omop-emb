@@ -403,17 +403,6 @@ class PGVectorEmbeddingBackend(EmbeddingBackend[type[PGEmbeddingTable]]):
         with self.emb_session_factory() as session:
             return installed_pgvector_version(session) >= (0, 8, 0)
 
-    @staticmethod
-    def _bypass_vector_index(session: Session) -> None:
-        """Disable the pgvector index path while leaving parallel scans available.
-
-        HNSW is reached through an index scan. Enable sequential scans so the
-        planner has an enabled alternative even on connections that disable
-        them. SET LOCAL restores both settings when the transaction ends.
-        """
-        session.execute(text("SET LOCAL enable_seqscan = on"))
-        session.execute(text("SET LOCAL enable_indexscan = off"))
-
     def _configure_hnsw_scan(
         self,
         session: Session,
@@ -497,8 +486,6 @@ class PGVectorEmbeddingBackend(EmbeddingBackend[type[PGEmbeddingTable]]):
                     max_scan_tuples=index_config.max_scan_tuples,
                 )
                 inline_single_domain = index_config.partial_domain_indexes
-            elif index_config.is_approximate and search_mode == SearchMode.EXHAUSTIVE:
-                self._bypass_vector_index(session)
 
             batches = [
                 query_nearest_concept_ids(

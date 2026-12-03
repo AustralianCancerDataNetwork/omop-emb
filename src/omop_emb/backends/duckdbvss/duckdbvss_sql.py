@@ -266,48 +266,6 @@ def get_distance(
     return getattr(func, func_name)(embedding_col, query_param)
 
 
-def _build_exact_scan_stmt(
-    embedding_table: type[DuckDBVSSEmbeddingTable],
-    query_vector: list[float],
-    metric_type: MetricType,
-    k: int,
-    dimensions: int,
-    concept_filter: EmbeddingConceptFilter | None,
-) -> Select:
-    """Run an exhaustive scan when a VSS index is present.
-
-    Materializing eligible rows prevents DuckDB from rewriting the query to use
-    HNSW_INDEX_SCAN, which would pick candidates before applying any filter.
-    """
-    columns = inspect(embedding_table).columns
-    base = select(
-        embedding_table.concept_id,
-        embedding_table.domain_id,
-        embedding_table.vocabulary_id,
-        embedding_table.is_standard,
-        embedding_table.is_valid,
-        getattr(embedding_table, EMBEDDING_COLUMN_NAME),
-    )
-    if concept_filter is not None:
-        base = apply_concept_filter_where(base, columns, concept_filter, dialect=Dialect.DUCKDB)
-    eligible = base.cte("eligible_embeddings").prefix_with("MATERIALIZED")
-    distance = get_distance(
-        eligible.c[EMBEDDING_COLUMN_NAME], query_vector, metric_type, dimensions
-    ).label("distance")
-    return (
-        select(
-            eligible.c.concept_id,
-            distance,
-            eligible.c.domain_id,
-            eligible.c.vocabulary_id,
-            eligible.c.is_standard,
-            eligible.c.is_valid,
-        )
-        .order_by(distance, eligible.c.concept_id)
-        .limit(k)
-    )
-
-
 def _build_knn_stmt(
     embedding_table: type[DuckDBVSSEmbeddingTable],
     query_vector: list[float],
@@ -341,12 +299,6 @@ def _build_knn_stmt(
         Whether an unfiltered query may use the approximate index. Filtered
         queries are always exhaustive.
     """
-    if has_approximate_index and (
-        concept_filter is not None or search_mode == SearchMode.EXHAUSTIVE
-    ):
-        return _build_exact_scan_stmt(
-            embedding_table, query_vector, metric_type, k, dimensions, concept_filter
-        )
     embedding_col = getattr(embedding_table, EMBEDDING_COLUMN_NAME)
     distance = get_distance(embedding_col, query_vector, metric_type, dimensions).label("distance")
     stmt = (
@@ -361,7 +313,11 @@ def _build_knn_stmt(
         .order_by(distance)
         .limit(k)
     )
-    if not has_approximate_index:
+    use_approximate_index = (
+        has_approximate_index and concept_filter is None and search_mode == SearchMode.APPROXIMATE
+    )
+    if not use_approximate_index:
+        # VSS only rewrites a distance-only ORDER BY into an HNSW index scan.
         stmt = stmt.order_by(embedding_table.concept_id)
     if concept_filter is not None:
         stmt = apply_concept_filter_where(

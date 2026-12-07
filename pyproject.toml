@@ -51,13 +51,13 @@ pgvector = [
     "pgvector>=0.3.0",
 ]
 duckdbvss = [
-    "duckdb-sqlalchemy>=1.5",
+    "oa-configurator[duckdb]>=2.2.0,<3",
 ]
 faiss-cpu = [
     "faiss-cpu>=1.8.0",
 ]
 dev = [
-    "oa-configurator[postgres]>=2.1.0,<3",
+    "oa-configurator[postgres,duckdb]>=2.2.0,<3",
     "omop-emb[faiss-cpu,pgvector,duckdbvss]",
     "ty==0.0.90",
     "pytest>=9.0.3",  # CVE-2025-71176

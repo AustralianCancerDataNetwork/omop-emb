@@ -378,6 +378,16 @@ def _assert_every_read_works_without_mutating_sql(store) -> None:
                 )
                 == stored_ids
             )
+            assert (
+                set(
+                    reader.get_embeddings_by_concept_ids(
+                        model_name=_MODEL,
+                        concept_ids=[*sorted(stored_ids), 999_999],
+                        allow_missing=True,
+                    )
+                )
+                == stored_ids
+            )
             assert reader.get_concept_filter_metadata(
                 model_name=_MODEL, concept_ids=sorted(stored_ids)
             ) == {r.concept_id: r for r in CONCEPT_RECORDS}

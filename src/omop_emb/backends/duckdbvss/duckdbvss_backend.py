@@ -305,17 +305,10 @@ class DuckDBVSSEmbeddingBackend(EmbeddingBackend[type[DuckDBVSSEmbeddingTable]])
         model_record: EmbeddingModelRecord,
         concept_ids: Sequence[int],
     ) -> Mapping[int, ndarray]:
-        if not concept_ids:
-            return {}
         table = self._storage_table(model_record)
         with self.emb_session_factory() as session:
             result = query_embeddings_by_ids(
                 session=session, embedding_table=table, concept_ids=concept_ids
-            )
-        missing = set(concept_ids) - set(result.keys())
-        if missing:
-            raise ValueError(
-                f"Concept IDs {missing} not found for model '{model_record.model_name}'."
             )
         return result
 

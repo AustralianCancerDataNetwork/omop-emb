@@ -283,6 +283,38 @@ class SharedBackendTests:
         assert np.allclose(result[HYPERTENSION_ID], CONCEPT_EMBEDDINGS[0], atol=1e-6)
         assert np.allclose(result[DIABETES_ID], CONCEPT_EMBEDDINGS[1], atol=1e-6)
 
+    def test_get_embeddings_by_concept_ids_raises_for_missing_ids(self, backend: EmbeddingBackend):
+        upsert_all(backend)
+        with pytest.raises(ValueError, match="999999"):
+            backend.get_embeddings_by_concept_ids(
+                model_name=MODEL_NAME, concept_ids=[HYPERTENSION_ID, 999_999]
+            )
+
+    def test_get_embeddings_by_concept_ids_allow_missing_leaves_out_missing_ids(
+        self, backend: EmbeddingBackend
+    ):
+        upsert_all(backend)
+        result = backend.get_embeddings_by_concept_ids(
+            model_name=MODEL_NAME,
+            concept_ids=[HYPERTENSION_ID, 999_999, DIABETES_ID],
+            allow_missing=True,
+        )
+        assert set(result) == {HYPERTENSION_ID, DIABETES_ID}
+        assert np.allclose(result[HYPERTENSION_ID], CONCEPT_EMBEDDINGS[0], atol=1e-6)
+        assert result[HYPERTENSION_ID].dtype == np.float32
+
+    @pytest.mark.parametrize("concept_ids", [[], [999_999]])
+    def test_get_embeddings_by_concept_ids_allow_missing_is_empty_without_stored_ids(
+        self, backend: EmbeddingBackend, concept_ids: list[int]
+    ):
+        upsert_all(backend)
+        assert (
+            backend.get_embeddings_by_concept_ids(
+                model_name=MODEL_NAME, concept_ids=concept_ids, allow_missing=True
+            )
+            == {}
+        )
+
     # ------------------------------------------------------------------
     # KNN: basic
     # ------------------------------------------------------------------

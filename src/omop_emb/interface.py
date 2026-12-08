@@ -385,10 +385,33 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
     def get_embeddings_by_concept_ids(
         self,
         concept_ids: tuple[int, ...],
+        *,
+        allow_missing: bool = False,
     ) -> Mapping[int, ndarray]:
+        """Return the stored embeddings of *concept_ids*, keyed by concept ID.
+
+        Parameters
+        ----------
+        concept_ids : tuple of int
+            OMOP concept IDs to look up.
+        allow_missing : bool
+            When ``True``, concepts without a stored embedding are left out of
+            the result instead of raising. Default ``False``.
+
+        Returns
+        -------
+        Mapping[int, ndarray]
+            Float32 vector per concept ID.
+
+        Raises
+        ------
+        ValueError
+            If ``allow_missing`` is ``False`` and any concept has no stored embedding.
+        """
         return self._backend.get_embeddings_by_concept_ids(
             model_name=self.canonical_model_name,
             concept_ids=concept_ids,
+            allow_missing=allow_missing,
         )
 
     def get_similar_concepts(

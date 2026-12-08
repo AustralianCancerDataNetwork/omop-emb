@@ -315,9 +315,9 @@ def indexed_population(tmp_path, monkeypatch, request):
         yield sessions
 
     monkeypatch.setattr(
-        cli_embeddings, "_get_config", lambda: SimpleNamespace(vector_store_name="test")
+        cli_embeddings, "get_config", lambda: SimpleNamespace(vector_store_name="test")
     )
-    monkeypatch.setattr(cli_embeddings, "_resolve_model", lambda *_: None)
+    monkeypatch.setattr(cli_embeddings, "resolve_model", lambda *_: None)
     monkeypatch.setattr(cli_embeddings, "open_cdm_sessions", cdm_context)
     monkeypatch.setattr(
         cli_embeddings.Resolver,

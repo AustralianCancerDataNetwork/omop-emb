@@ -12,8 +12,12 @@ from omop_emb.backends import (
     open_vector_store_reader,
     open_vector_store_writer,
 )
-from omop_emb.backends.index_config import HNSWIndexConfig, index_config_from_index_type
-from omop_emb.cli.cli_index_options import build_index_config
+from omop_emb.backends.index_config import (
+    FlatIndexConfig,
+    HNSWIndexConfig,
+    index_config_from_index_type,
+)
+from omop_emb.cli.utils import build_index_config, get_config, resolve_model
 from omop_emb.config import (
     IndexType,
     MetricType,
@@ -21,13 +25,98 @@ from omop_emb.config import (
     VectorPrecision,
     open_cdm_sessions,
 )
+from omop_emb.interface import EmbeddingWriterInterface
 from omop_emb.population import PopulationScope, plan_population
 from omop_emb.storage import embedding_bundle
 from omop_emb.utils.cdm import CDMSessionFactory
-from omop_emb.utils.errors import UnsupportedIndexConfigError
+from omop_emb.utils.errors import ModelRegistrationConflictError, UnsupportedIndexConfigError
 
 logger = logging.getLogger(__name__)
 app = typer.Typer(help="Maintenance and management commands for omop-emb.")
+
+
+@app.command(
+    name="init-store",
+    help="Create the model registry and backend schema without registering a model. Safe to re-run.",
+)
+def init_store():
+    """Prepare the configured vector store for use.
+
+    Creates the registry table and whatever the backend needs to open it, such
+    as the pgvector extension. Existing registrations and embeddings are left
+    untouched.
+    """
+    cfg = OmopEmbConfig.get_config()
+    resolved = Resolver.from_active_config().resolve_vector_store(cfg.vector_store_name)
+    with open_vector_store_writer(resolved) as backend:
+        n_models = len(backend.get_registered_models())
+    typer.echo(
+        f"Vector store '{cfg.vector_store_name}' is initialised "
+        f"({n_models} registered model{'' if n_models == 1 else 's'})."
+    )
+
+
+@app.command(
+    name="register-model",
+    help="Register an embedding model and create its table without embedding anything. Safe to re-run.",
+)
+def register_model(
+    model_name: Annotated[
+        str | None,
+        typer.Option(
+            "--model-name",
+            "-m",
+            help="Name of a [models.*] entry (see 'omop-config models add'/'list'). "
+            "Defaults to the value configured via omop-config.",
+        ),
+    ] = None,
+    metric_type: Annotated[
+        MetricType,
+        typer.Option(
+            "--metric-type",
+            help="Distance metric of a new model's table. Locked in for FLAT on sqlite-vec. "
+            "Ignored for FLAT on pgvector, which takes the metric per query, and for a model that is already registered.",
+            rich_help_panel="Index Options",
+        ),
+    ] = MetricType.COSINE,
+    storage_precision: Annotated[
+        VectorPrecision | None,
+        typer.Option(
+            "--storage-precision",
+            help="Precision of a new model's stored vectors (float16 is pgvector only). "
+            "Defaults to float32, or float16 above 2,000 dimensions on pgvector. "
+            "Ignored for a model that is already registered.",
+            rich_help_panel="Index Options",
+        ),
+    ] = None,
+):
+    """Register a model with a FLAT index and create its embedding table.
+
+    The dimensionality comes from the model entry, or from the provider when the
+    entry does not set it. Registering a model again with the same settings
+    changes nothing. A different dimensionality or storage precision is
+    rejected.
+    """
+    cfg = get_config()
+    resolved_model = resolve_model(model_name, cfg)
+    resolved = Resolver.from_active_config().resolve_vector_store(cfg.vector_store_name)
+    with open_vector_store_writer(resolved) as backend:
+        writer = EmbeddingWriterInterface(
+            backend=backend,
+            metric_type=metric_type,
+            resolved_model=resolved_model,
+        )
+        existing = backend.get_registered_model(model_name=writer.canonical_model_name)
+        try:
+            record = writer.register_model(
+                index_config=FlatIndexConfig(metric_type=metric_type),
+                storage_precision=storage_precision,
+            )
+        except (ModelRegistrationConflictError, UnsupportedIndexConfigError) as exc:
+            typer.secho(str(exc), fg=typer.colors.RED, err=True)
+            raise typer.Exit(1)
+    status = "already registered" if existing is not None else "registered"
+    typer.echo(f"Model '{record.model_name}' {status} ({record.dimensions} dimensions).")
 
 
 @app.command(name="list-models", help="List all registered embedding models.")

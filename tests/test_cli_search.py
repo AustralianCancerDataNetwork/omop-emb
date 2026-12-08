@@ -12,8 +12,8 @@ def test_search_skips_enrichment_when_cdm_is_unconfigured(monkeypatch):
     config = SimpleNamespace(vector_store_name="test-store")
     resolved_store = SimpleNamespace(faiss_cache_dir=None)
     search_args = {}
-    monkeypatch.setattr(cli_embeddings, "_get_config", lambda: config)
-    monkeypatch.setattr(cli_embeddings, "_resolve_model", lambda _name, _config: "model")
+    monkeypatch.setattr(cli_embeddings, "get_config", lambda: config)
+    monkeypatch.setattr(cli_embeddings, "resolve_model", lambda _name, _config: "model")
     monkeypatch.setattr(
         cli_embeddings.Resolver,
         "from_active_config",

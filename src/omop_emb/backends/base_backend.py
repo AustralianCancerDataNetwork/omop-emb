@@ -145,7 +145,7 @@ class EmbeddingStoreReader(Protocol):
     ) -> set[int]: ...
 
     def get_embeddings_by_concept_ids(
-        self, *, model_name: str, concept_ids: Sequence[int]
+        self, *, model_name: str, concept_ids: Sequence[int], allow_missing: bool = False
     ) -> Mapping[int, ndarray]: ...
 
     def get_concept_filter_metadata(
@@ -1039,6 +1039,7 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
         *,
         model_name: str,
         concept_ids: Sequence[int],
+        allow_missing: bool = False,
     ) -> Mapping[int, ndarray]:
         """Retrieve stored embeddings for the given concept IDs.
 
@@ -1048,6 +1049,9 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
             Canonical model name including tag.
         concept_ids : Sequence[int]
             OMOP concept IDs to look up.
+        allow_missing : bool
+            When ``True``, IDs without a stored embedding are left out of the
+            result instead of raising. Default ``False``.
 
         Returns
         -------
@@ -1057,19 +1061,31 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
         Raises
         ------
         ValueError
-            If any requested concept ID is not found in the table.
+            If ``allow_missing`` is ``False`` and any requested concept ID is
+            not found in the table.
         """
-        return self._get_embeddings_by_concept_ids_impl(
-            model_record=self._registered_record(model_name),
+        record = self._registered_record(model_name)
+        if not concept_ids:
+            return {}
+        found = self._get_embeddings_by_concept_ids_impl(
+            model_record=record,
             concept_ids=concept_ids,
         )
+        missing = set(concept_ids) - found.keys()
+        if missing and not allow_missing:
+            raise ValueError(f"Concept IDs {missing} not found for model '{record.model_name}'.")
+        return found
 
     @abstractmethod
     def _get_embeddings_by_concept_ids_impl(
         self,
         model_record: EmbeddingModelRecord,
         concept_ids: Sequence[int],
-    ) -> Mapping[int, ndarray]: ...
+    ) -> Mapping[int, ndarray]:
+        """Return the vectors of the stored IDs only; absent IDs are not in the result.
+
+        ``concept_ids`` is never empty.
+        """
 
     def get_nearest_concepts(
         self,

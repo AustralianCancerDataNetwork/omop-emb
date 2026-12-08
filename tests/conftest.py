@@ -358,7 +358,7 @@ class FakeStoreReader(EmbeddingStoreReader):
         raise NotImplementedError
 
     def get_embeddings_by_concept_ids(
-        self, *, model_name: str, concept_ids: Sequence[int]
+        self, *, model_name: str, concept_ids: Sequence[int], allow_missing: bool = False
     ) -> Mapping[int, np.ndarray]:
         raise NotImplementedError
 

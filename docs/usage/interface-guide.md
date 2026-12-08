@@ -33,7 +33,26 @@ store = open_vector_store_reader(resolved)  # EmbeddingStoreReader
 | Write methods | allowed | raise `ReadOnlyStoreError` |
 | Database connection | read-write | read-only (PostgreSQL `READ ONLY` transactions, SQLite `query_only`) |
 
-`EmbeddingStoreReader` is a `Protocol` listing every read: registry lookups (`get_registered_model()`, `get_registered_models()`), stored data (`iter_stored_embeddings()`, `has_any_embeddings()`, `get_stored_concept_ids()`, `get_embeddings_by_concept_ids()`, `get_concept_filter_metadata()`, the counts), `get_nearest_concepts()`, and index inspection (`physical_indexes()`, `drop_index_sql()`). Both backends satisfy it, and `EmbeddingReaderInterface`, `export_bundle()` and `FAISSCache.build_from_backend()` accept it. Only `get_nearest_concepts()` takes a `metric_type`; stored vectors do not depend on one, but a model locked to a metric accepts queries with that metric only. A store that was never set up reports an empty registry instead of being created by being looked at. On pgvector the `vector` extension must already exist in the database; the writer creates it.
+`EmbeddingStoreReader` is a `Protocol` listing every read.
+
+- Registry lookups
+    - `get_registered_model()`
+    - `get_registered_models()`
+- Stored data
+    - `iter_stored_embeddings()`
+    - `has_any_embeddings()`
+    - `get_stored_concept_ids()`
+    - `get_embeddings_by_concept_ids()` raises when an ID has no embedding, unless `allow_missing=True`, which leaves such IDs out
+    - `get_concept_filter_metadata()`
+    - `get_embedding_count()`
+    - `get_embedding_count_by_vocabulary()`
+- Search
+    - `get_nearest_concepts()`
+- Index inspection
+    - `physical_indexes()`
+    - `drop_index_sql()`
+
+Any backend can satisfy it, and `EmbeddingReaderInterface`, `export_bundle()` and `FAISSCache.build_from_backend()` accept it. Only `get_nearest_concepts()` takes a `metric_type`; stored vectors do not depend on one, but a model locked to a metric accepts queries with that metric only. A store that was never set up reports an empty registry instead of being created by being looked at. On pgvector the `vector` extension must already exist in the database; the writer creates it.
 
 ---
 

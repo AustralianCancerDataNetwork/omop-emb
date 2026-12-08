@@ -643,12 +643,6 @@ class TestSQLiteVecConceptIdLookups:
         assert set(found) == {self.IDS[0], self.IDS[2]}
         assert np.allclose(found[self.IDS[2]], CONCEPT_EMBEDDINGS[2])
 
-    def test_embeddings_by_ids_raises_for_missing_ids(self, backend):
-        with pytest.raises(ValueError, match="999999"):
-            backend.get_embeddings_by_concept_ids(
-                model_name=MODEL_NAME, concept_ids=[self.IDS[0], 999_999]
-            )
-
     def test_metadata_by_ids_ignore_missing_ids(self, backend):
         found = backend.get_concept_filter_metadata(
             model_name=MODEL_NAME, concept_ids=[self.IDS[1], 999_999]

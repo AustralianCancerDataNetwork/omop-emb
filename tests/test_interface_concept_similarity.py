@@ -44,6 +44,33 @@ class TestResolveK:
 
 
 @pytest.mark.unit
+class TestEmbeddingLookup:
+    @pytest.mark.parametrize("allow_missing", [False, True])
+    def test_passes_allow_missing_to_the_backend(self, allow_missing: bool):
+        backend = _make_backend()
+        backend.get_embeddings_by_concept_ids.return_value = {1: [1.0, 0.0]}
+        interface = _make_interface(backend, MetricType.L2)
+
+        result = interface.get_embeddings_by_concept_ids((1, 2), allow_missing=allow_missing)
+
+        assert result == {1: [1.0, 0.0]}
+        backend.get_embeddings_by_concept_ids.assert_called_once_with(
+            model_name=interface.canonical_model_name,
+            concept_ids=(1, 2),
+            allow_missing=allow_missing,
+        )
+
+    def test_allow_missing_defaults_to_false(self):
+        backend = _make_backend()
+        backend.get_embeddings_by_concept_ids.return_value = {}
+        interface = _make_interface(backend, MetricType.L2)
+
+        interface.get_embeddings_by_concept_ids((1,))
+
+        assert backend.get_embeddings_by_concept_ids.call_args.kwargs["allow_missing"] is False
+
+
+@pytest.mark.unit
 class TestGetJointEmbedding:
     def test_unweighted_mean(self):
         backend = _make_backend()

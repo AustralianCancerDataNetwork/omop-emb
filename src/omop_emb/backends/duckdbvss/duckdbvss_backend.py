@@ -11,12 +11,11 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import ClassVar
 
 import duckdb
-from numpy import ndarray
 from oa_configurator import (
     Dialect,
     ResolvedDatabase,
@@ -25,34 +24,27 @@ from oa_configurator import (
     physical_schema_of,
     qualified,
 )
-from sqlalchemy import inspect, select, text
+from sqlalchemy import Insert, inspect, text
 from sqlalchemy.engine import make_url
 
 from omop_emb.backends.base_backend import (
     CompactionResult,
-    ConceptEmbeddingRecord,
     EmbeddingBackend,
 )
 from omop_emb.backends.capabilities import BackendCapabilities, IndexCapabilities
 from omop_emb.backends.duckdbvss.duckdbvss_sql import (
     create_duckdbvss_embedding_table,
     database_block_bytes,
-    delete_embedding_rows,
     drop_duckdbvss_embedding_table,
     duckdbvss_embedding_table_descriptor,
     hnsw_index_ddl,
-    q_all_concept_ids,
-    q_embedding_count_by_vocabulary,
-    query_concept_filter_metadata,
-    query_concept_ids_matching_filter,
-    query_embeddings_by_ids,
     query_knn_batch,
     table_exists,
-    upsert_embedding_rows,
 )
 from omop_emb.backends.embedding_table import DuckDBVSSEmbeddingTable
 from omop_emb.backends.index_config import HNSWIndexConfig, IndexConfig
 from omop_emb.backends.index_naming import IndexNames
+from omop_emb.backends.vector_column_backend import VectorColumnEmbeddingBackend
 from omop_emb.config import BackendType, IndexType, MetricType, SearchMode, VectorPrecision
 from omop_emb.model_registry import EmbeddingModelRecord
 from omop_emb.utils.embedding_utils import (
@@ -109,7 +101,7 @@ def _reader_database_for_missing_file(database: ResolvedDatabase) -> ResolvedDat
     return dataclasses.replace(database, connection=connection)
 
 
-class DuckDBVSSEmbeddingBackend(EmbeddingBackend[type[DuckDBVSSEmbeddingTable]]):
+class DuckDBVSSEmbeddingBackend(VectorColumnEmbeddingBackend[DuckDBVSSEmbeddingTable]):
     """DuckDB VSS-backed embedding backend.
 
     Supports ``FLAT`` and ``HNSW`` index types with ``L2`` and ``COSINE``
@@ -257,6 +249,17 @@ class DuckDBVSSEmbeddingBackend(EmbeddingBackend[type[DuckDBVSSEmbeddingTable]])
     # Core write operations
     # ------------------------------------------------------------------
 
+    def _upsert_statement(
+        self, table: type[DuckDBVSSEmbeddingTable], update_columns: Sequence[str]
+    ) -> Insert:
+        from duckdb_sqlalchemy import insert as duckdb_insert
+
+        stmt = duckdb_insert(table)
+        return stmt.on_conflict_do_update(
+            index_elements=["concept_id"],
+            set_={column: stmt.excluded[column] for column in update_columns},
+        )
+
     def _sync_index_impl(self, model_record: EmbeddingModelRecord) -> None:
         """Rebuild model_record's HNSW index; no-op for FLAT, which has no physical index."""
         if isinstance(model_record.index_config, HNSWIndexConfig):
@@ -264,53 +267,9 @@ class DuckDBVSSEmbeddingBackend(EmbeddingBackend[type[DuckDBVSSEmbeddingTable]])
                 model_name=model_record.model_name, index_config=model_record.index_config
             )
 
-    def _upsert_embeddings_impl(
-        self,
-        *,
-        model_record: EmbeddingModelRecord,
-        records: Sequence[ConceptEmbeddingRecord],
-        embeddings: EmbeddingArray,
-    ) -> None:
-        table = self._storage_table(model_record)
-        try:
-            with self.emb_session_factory.begin() as session:
-                upsert_embedding_rows(
-                    session=session,
-                    records=records,
-                    embeddings=embeddings,
-                    registered_table=table,
-                )
-        except Exception as exc:
-            logger.error("Failed to upsert embeddings for '%s': %s", model_record.model_name, exc)
-            raise
-
-    def _delete_embeddings_impl(
-        self,
-        *,
-        model_record: EmbeddingModelRecord,
-        concept_ids: Sequence[int],
-    ) -> int:
-        table = self._storage_table(model_record)
-        with self.emb_session_factory.begin() as session:
-            return delete_embedding_rows(
-                session=session, embedding_table=table, concept_ids=concept_ids
-            )
-
     # ------------------------------------------------------------------
     # Core read operations
     # ------------------------------------------------------------------
-
-    def _get_embeddings_by_concept_ids_impl(
-        self,
-        model_record: EmbeddingModelRecord,
-        concept_ids: Sequence[int],
-    ) -> Mapping[int, ndarray]:
-        table = self._storage_table(model_record)
-        with self.emb_session_factory() as session:
-            result = query_embeddings_by_ids(
-                session=session, embedding_table=table, concept_ids=concept_ids
-            )
-        return result
 
     def _get_nearest_concepts_impl(
         self,
@@ -362,66 +321,3 @@ class DuckDBVSSEmbeddingBackend(EmbeddingBackend[type[DuckDBVSSEmbeddingTable]])
             for rows in batches
         ]
         return tuple(results)
-
-    # ------------------------------------------------------------------
-    # Utility queries
-    # ------------------------------------------------------------------
-
-    def _has_any_embeddings_impl(self, *, model_record: EmbeddingModelRecord) -> bool:
-        table = self._storage_table(model_record)
-        with self.emb_session_factory() as session:
-            return session.execute(select(table.concept_id).limit(1)).first() is not None
-
-    def _get_all_stored_concept_ids_impl(self, *, model_record: EmbeddingModelRecord) -> set[int]:
-        table = self._storage_table(model_record)
-        with self.emb_session_factory() as session:
-            return {row[0] for row in session.execute(q_all_concept_ids(table))}
-
-    def _get_concept_filter_metadata_impl(
-        self,
-        *,
-        model_record: EmbeddingModelRecord,
-        concept_ids: Sequence[int],
-    ) -> Mapping[int, ConceptEmbeddingRecord]:
-        if not concept_ids:
-            return {}
-        table = self._storage_table(model_record)
-        concept_filter = EmbeddingConceptFilter(concept_ids=tuple(concept_ids))
-        with self.emb_session_factory() as session:
-            rows = query_concept_filter_metadata(
-                session=session,
-                embedding_table=table,
-                concept_filter=concept_filter,
-            )
-        return {
-            int(row[0]): ConceptEmbeddingRecord(
-                concept_id=int(row[0]),
-                domain_id=row[1] or "",
-                vocabulary_id=row[2] or "",
-                is_standard=bool(row[3]),
-                is_valid=bool(row[4]),
-            )
-            for row in rows
-        }
-
-    def _get_concept_ids_matching_filter_impl(
-        self,
-        *,
-        model_record: EmbeddingModelRecord,
-        concept_filter: EmbeddingConceptFilter,
-    ) -> set[int]:
-        table = self._storage_table(model_record)
-        with self.emb_session_factory() as session:
-            return query_concept_ids_matching_filter(
-                session=session,
-                embedding_table=table,
-                concept_filter=concept_filter,
-            )
-
-    def _get_embedding_count_by_vocabulary_impl(
-        self, *, model_record: EmbeddingModelRecord
-    ) -> Mapping[str, int]:
-        table = self._storage_table(model_record)
-        with self.emb_session_factory() as session:
-            rows = session.execute(q_embedding_count_by_vocabulary(table)).all()
-        return {row[0]: int(row[1]) for row in rows}

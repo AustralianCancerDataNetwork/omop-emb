@@ -16,7 +16,6 @@ import logging
 import typing
 from collections.abc import Sequence
 
-import numpy as np
 from numpy import ndarray
 from oa_configurator import (
     Dialect,
@@ -26,7 +25,6 @@ from oa_configurator import (
     qualified,
 )
 from sqlalchemy import (
-    CursorResult,
     Engine,
     Index,
     MetaData,
@@ -35,8 +33,6 @@ from sqlalchemy import (
     Table,
     and_,
     cast,
-    delete,
-    func,
     inspect,
     select,
     text,
@@ -45,8 +41,7 @@ from sqlalchemy.orm import Session, mapped_column, registry
 from sqlalchemy.schema import DropTable
 from sqlalchemy.sql.elements import ColumnElement
 
-from omop_emb.backends.base_backend import ConceptEmbeddingRecord
-from omop_emb.backends.db_utils import apply_concept_filter_where, in_values, table_for
+from omop_emb.backends.db_utils import apply_concept_filter_where, table_for
 from omop_emb.backends.embedding_table import (
     EMBEDDING_COLUMN_NAME,
     ConceptEmbeddingMixin,
@@ -238,128 +233,6 @@ def q_domain_ids(embedding_table: type[PGEmbeddingTable], *, valid_only: bool) -
 # ---------------------------------------------------------------------------
 
 
-def upsert_embedding_rows(
-    session: Session,
-    records: Sequence[ConceptEmbeddingRecord],
-    embeddings: ndarray,
-    registered_table: type[PGEmbeddingTable],
-) -> None:
-    """Insert or update embedding rows with INSERT ... ON CONFLICT DO UPDATE.
-
-    Rows are sent as executemany parameter sets, which SQLAlchemy splits into
-    batches below PostgreSQL's bind-parameter limit, so any row count works.
-
-    Parameters
-    ----------
-    session : Session
-        Active SQLAlchemy session (must be in a transaction).
-    records : Sequence[ConceptEmbeddingRecord]
-        Concept metadata rows, one per embedding.
-    embeddings : ndarray
-        Float32 array of shape ``(N, D)``.
-    registered_table : type[PGEmbeddingTable]
-        ORM class for the target embedding table.
-    """
-    from sqlalchemy.dialects.postgresql import insert as pg_insert
-
-    stmt = pg_insert(registered_table)
-    stmt = stmt.on_conflict_do_update(
-        index_elements=["concept_id"],
-        set_={
-            "domain_id": stmt.excluded.domain_id,
-            "vocabulary_id": stmt.excluded.vocabulary_id,
-            "is_standard": stmt.excluded.is_standard,
-            "is_valid": stmt.excluded.is_valid,
-            EMBEDDING_COLUMN_NAME: getattr(stmt.excluded, EMBEDDING_COLUMN_NAME),
-        },
-    )
-    session.execute(
-        stmt,
-        [
-            {
-                "concept_id": rec.concept_id,
-                "domain_id": rec.domain_id,
-                "vocabulary_id": rec.vocabulary_id,
-                "is_standard": rec.is_standard,
-                "is_valid": rec.is_valid,
-                EMBEDDING_COLUMN_NAME: emb,
-            }
-            for rec, emb in zip(records, embeddings)
-        ],
-    )
-
-
-def q_all_concept_ids(embedding_table: type[PGEmbeddingTable]) -> Select:
-    """Build a SELECT for all concept IDs in an embedding table.
-
-    Parameters
-    ----------
-    embedding_table : type[PGEmbeddingTable]
-
-    Returns
-    -------
-    Select
-    """
-    return select(embedding_table.concept_id)
-
-
-def q_embedding_count_by_vocabulary(embedding_table: type[PGEmbeddingTable]) -> Select:
-    """Build a SELECT for stored embedding counts grouped by vocabulary_id.
-
-    Parameters
-    ----------
-    embedding_table : type[PGEmbeddingTable]
-
-    Returns
-    -------
-    Select
-        Columns: ``vocabulary_id`` (str), ``count`` (int).
-    """
-    return select(embedding_table.vocabulary_id, func.count(embedding_table.concept_id)).group_by(
-        embedding_table.vocabulary_id
-    )
-
-
-def _as_float32_array(value) -> ndarray:
-    """Return a stored vector as a float32 array; halfvec values arrive as ``HalfVector``."""
-    to_numpy = getattr(value, "to_numpy", None)
-    return np.asarray(to_numpy() if to_numpy else value, dtype=np.float32)
-
-
-def query_embeddings_by_ids(
-    session: Session,
-    embedding_table: type[PGEmbeddingTable],
-    concept_ids: Sequence[int],
-) -> dict[int, ndarray]:
-    """Fetch float32 embedding vectors for concept_ids, keyed by concept ID; absent IDs are omitted."""
-    column = inspect(embedding_table).columns
-    rows = session.execute(
-        select(column.concept_id, column[EMBEDDING_COLUMN_NAME]).where(
-            in_values(column.concept_id, concept_ids, dialect=Dialect.POSTGRESQL)
-        )
-    ).all()
-    return {int(row[0]): _as_float32_array(row[1]) for row in rows}
-
-
-def delete_embedding_rows(
-    session: Session,
-    embedding_table: type[PGEmbeddingTable],
-    concept_ids: Sequence[int],
-) -> int:
-    """Delete the rows of concept_ids and return how many existed.
-
-    ``Session.execute`` is typed ``Result``; a DML statement returns a ``CursorResult``,
-    which carries ``rowcount``.
-    """
-    column = inspect(embedding_table).columns
-    result = session.execute(
-        delete(embedding_table).where(
-            in_values(column.concept_id, concept_ids, dialect=Dialect.POSTGRESQL)
-        )
-    )
-    return int(typing.cast(CursorResult[typing.Any], result).rowcount)
-
-
 # ---------------------------------------------------------------------------
 # ANN query
 # ---------------------------------------------------------------------------
@@ -471,44 +344,6 @@ def installed_pgvector_version(session: Session) -> tuple[int, ...]:
         text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
     ).scalar_one()
     return tuple(int(part) for part in version.split("."))
-
-
-def query_concept_ids_matching_filter(
-    session: Session,
-    embedding_table: type[PGEmbeddingTable],
-    concept_filter: EmbeddingConceptFilter,
-) -> set[int]:
-    """Return every ``concept_id`` satisfying *concept_filter*."""
-    stmt = select(embedding_table.concept_id)
-    stmt = apply_concept_filter_where(
-        stmt, inspect(embedding_table).columns, concept_filter, dialect=Dialect.POSTGRESQL
-    )
-    rows = session.execute(stmt).all()
-    return {int(row[0]) for row in rows}
-
-
-def query_concept_filter_metadata(
-    session: Session,
-    embedding_table: type[PGEmbeddingTable],
-    concept_filter: EmbeddingConceptFilter,
-) -> Sequence[Row]:
-    """Return filter metadata columns (raw rows) for every concept ID
-    satisfying concept_filter.
-
-    Columns: ``concept_id``, ``domain_id``, ``vocabulary_id``, ``is_standard``,
-    ``is_valid``. Row-to-domain-object conversion is the caller's job.
-    """
-    stmt = select(
-        embedding_table.concept_id,
-        embedding_table.domain_id,
-        embedding_table.vocabulary_id,
-        embedding_table.is_standard,
-        embedding_table.is_valid,
-    )
-    stmt = apply_concept_filter_where(
-        stmt, inspect(embedding_table).columns, concept_filter, dialect=Dialect.POSTGRESQL
-    )
-    return session.execute(stmt).all()
 
 
 # ---------------------------------------------------------------------------

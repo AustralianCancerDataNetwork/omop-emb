@@ -16,8 +16,6 @@ import logging
 import typing
 from collections.abc import Sequence
 
-import numpy as np
-from numpy import ndarray
 from oa_configurator import (
     Dialect,
     Role,
@@ -27,7 +25,6 @@ from oa_configurator import (
 )
 from sqlalchemy import (
     REAL,
-    CursorResult,
     Engine,
     MetaData,
     Row,
@@ -50,7 +47,6 @@ except ImportError as _e:
         "duckdb-sqlalchemy is not installed. Install it with: pip install omop-emb[duckdbvss]"
     ) from _e
 
-from omop_emb.backends.base_backend import ConceptEmbeddingRecord
 from omop_emb.backends.db_utils import apply_concept_filter_where, table_for
 from omop_emb.backends.embedding_table import (
     EMBEDDING_COLUMN_NAME,
@@ -128,65 +124,6 @@ def hnsw_index_ddl(
 # ---------------------------------------------------------------------------
 
 
-def upsert_embedding_rows(
-    session: Session,
-    records: Sequence[ConceptEmbeddingRecord],
-    embeddings: ndarray,
-    registered_table: type[DuckDBVSSEmbeddingTable],
-) -> None:
-    """Insert or update embedding rows with INSERT ... ON CONFLICT DO UPDATE."""
-    from duckdb_sqlalchemy import insert as duckdb_insert
-
-    stmt = duckdb_insert(registered_table)
-    stmt = stmt.on_conflict_do_update(
-        index_elements=["concept_id"],
-        set_={
-            "domain_id": stmt.excluded.domain_id,
-            "vocabulary_id": stmt.excluded.vocabulary_id,
-            "is_standard": stmt.excluded.is_standard,
-            "is_valid": stmt.excluded.is_valid,
-            EMBEDDING_COLUMN_NAME: getattr(stmt.excluded, EMBEDDING_COLUMN_NAME),
-        },
-    )
-    session.execute(
-        stmt,
-        [
-            {
-                "concept_id": rec.concept_id,
-                "domain_id": rec.domain_id,
-                "vocabulary_id": rec.vocabulary_id,
-                "is_standard": rec.is_standard,
-                "is_valid": rec.is_valid,
-                EMBEDDING_COLUMN_NAME: emb.tolist(),
-            }
-            for rec, emb in zip(records, embeddings)
-        ],
-    )
-
-
-def delete_embedding_rows(
-    session: Session,
-    embedding_table: type[DuckDBVSSEmbeddingTable],
-    concept_ids: Sequence[int],
-) -> int:
-    """Delete the rows of concept_ids and return how many existed.
-
-    ``Session.execute`` is typed ``Result``; a DML statement returns a ``CursorResult``,
-    which carries ``rowcount``.
-    """
-    from sqlalchemy import delete
-
-    from omop_emb.backends.db_utils import in_values
-
-    columns = inspect(embedding_table).columns
-    result = session.execute(
-        delete(embedding_table).where(
-            in_values(columns.concept_id, concept_ids, dialect=Dialect.DUCKDB)
-        )
-    )
-    return int(typing.cast(CursorResult[typing.Any], result).rowcount)
-
-
 def database_block_bytes(engine: Engine) -> int:
     """Blocks DuckDB has allocated on disk for engine's database, in bytes.
 
@@ -196,35 +133,6 @@ def database_block_bytes(engine: Engine) -> int:
         row = conn.execute(text("PRAGMA database_size")).mappings().first()
     assert row is not None
     return int(row["total_blocks"]) * int(row["block_size"])
-
-
-def q_all_concept_ids(embedding_table: type[DuckDBVSSEmbeddingTable]) -> Select:
-    """Build a SELECT for all concept IDs in an embedding table."""
-    return select(embedding_table.concept_id)
-
-
-def q_embedding_count_by_vocabulary(embedding_table: type[DuckDBVSSEmbeddingTable]) -> Select:
-    """Build a SELECT for stored embedding counts grouped by vocabulary_id."""
-    return select(embedding_table.vocabulary_id, func.count(embedding_table.concept_id)).group_by(
-        embedding_table.vocabulary_id
-    )
-
-
-def query_embeddings_by_ids(
-    session: Session,
-    embedding_table: type[DuckDBVSSEmbeddingTable],
-    concept_ids: Sequence[int],
-) -> dict[int, ndarray]:
-    """Fetch float32 embedding vectors for concept_ids, keyed by concept ID; absent IDs are omitted."""
-    from omop_emb.backends.db_utils import in_values
-
-    columns = inspect(embedding_table).columns
-    rows = session.execute(
-        select(columns.concept_id, columns[EMBEDDING_COLUMN_NAME]).where(
-            in_values(columns.concept_id, concept_ids, dialect=Dialect.DUCKDB)
-        )
-    ).all()
-    return {int(row[0]): np.asarray(row[1], dtype=np.float32) for row in rows}
 
 
 # ---------------------------------------------------------------------------
@@ -361,40 +269,6 @@ def query_knn_batch(
         )
         results.append(session.execute(stmt).all())
     return results
-
-
-def query_concept_ids_matching_filter(
-    session: Session,
-    embedding_table: type[DuckDBVSSEmbeddingTable],
-    concept_filter: EmbeddingConceptFilter,
-) -> set[int]:
-    """Return every ``concept_id`` satisfying *concept_filter*."""
-    stmt = select(embedding_table.concept_id)
-    stmt = apply_concept_filter_where(
-        stmt, inspect(embedding_table).columns, concept_filter, dialect=Dialect.DUCKDB
-    )
-    rows = session.execute(stmt).all()
-    return {int(row[0]) for row in rows}
-
-
-def query_concept_filter_metadata(
-    session: Session,
-    embedding_table: type[DuckDBVSSEmbeddingTable],
-    concept_filter: EmbeddingConceptFilter,
-) -> Sequence[Row]:
-    """Return filter metadata columns (raw rows) for every concept ID
-    satisfying concept_filter."""
-    stmt = select(
-        embedding_table.concept_id,
-        embedding_table.domain_id,
-        embedding_table.vocabulary_id,
-        embedding_table.is_standard,
-        embedding_table.is_valid,
-    )
-    stmt = apply_concept_filter_where(
-        stmt, inspect(embedding_table).columns, concept_filter, dialect=Dialect.DUCKDB
-    )
-    return session.execute(stmt).all()
 
 
 def duckdbvss_embedding_table_descriptor(

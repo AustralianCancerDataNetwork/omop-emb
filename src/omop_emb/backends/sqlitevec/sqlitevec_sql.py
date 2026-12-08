@@ -9,6 +9,7 @@ from collections.abc import Sequence
 
 import numpy as np
 from numpy import ndarray
+from numpy.typing import ArrayLike
 from oa_configurator import Dialect
 from sqlalchemy import (
     Column,
@@ -20,16 +21,12 @@ from sqlalchemy import (
     Table,
     bindparam,
     column,
-    delete,
-    func,
-    insert,
     select,
     text,
 )
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
-from omop_emb.backends.base_backend import ConceptEmbeddingRecord
 from omop_emb.backends.db_utils import apply_concept_filter_where, in_values
 from omop_emb.backends.embedding_table import CONCEPT_METADATA_COLUMNS, EMBEDDING_COLUMN_NAME
 from omop_emb.config import MetricType
@@ -48,12 +45,12 @@ POINT_LOOKUP_MAX = 100
 _DECLARED_METRIC = re.compile(r"distance_metric=(\w+)")
 
 
-def _embedding_to_blob(vector: ndarray) -> bytes:
-    """Serialise one float32 vector (a row of an ``EmbeddingArray``) for a vec0 embedding column."""
-    return vector.tobytes()
+def embedding_to_blob(vector: ArrayLike) -> bytes:
+    """Serialise one vector as float32 bytes for a vec0 embedding column."""
+    return np.asarray(vector, dtype=np.float32).tobytes()
 
 
-def _blob_to_embedding(blob: bytes) -> ndarray:
+def blob_to_embedding(blob: bytes) -> ndarray:
     """Read a vec0 embedding blob as a float32 vector that owns its data and is writable."""
     return np.frombuffer(blob, dtype=np.float32).copy()
 
@@ -267,7 +264,7 @@ def ddl_drop_vec0(table_name: str) -> str:
     return f'DROP TABLE IF EXISTS "{table_name}"'
 
 
-def _where_concept_ids(table: Table, concept_ids: Sequence[int]) -> list[ColumnElement[bool]]:
+def where_concept_ids(table: Table, concept_ids: Sequence[int]) -> list[ColumnElement[bool]]:
     """Return conditions that together match concept_ids on a vec0 table.
 
     A short list gets one equality per ID, which vec0 answers without scanning
@@ -278,63 +275,6 @@ def _where_concept_ids(table: Table, concept_ids: Sequence[int]) -> list[ColumnE
     if len(ids) > POINT_LOOKUP_MAX:
         return [in_values(table.c.concept_id, ids, dialect=Dialect.SQLITE)]
     return [table.c.concept_id == i for i in ids]
-
-
-def dml_delete_rows(
-    session: Session,
-    table: Table,
-    concept_ids: Sequence[int],
-) -> int:
-    """Delete the rows of concept_ids from a vec0 table and return how many existed."""
-    existing = 0
-    for condition in _where_concept_ids(table, concept_ids):
-        existing += session.execute(
-            select(func.count()).select_from(table).where(condition)
-        ).scalar_one()
-        session.execute(delete(table).where(condition))
-    return int(existing)
-
-
-def dml_upsert_rows(
-    session: Session,
-    table: Table,
-    records: Sequence[ConceptEmbeddingRecord],
-    embeddings: ndarray,
-) -> None:
-    """Upsert embedding rows into a vec0 table.
-
-    Parameters
-    ----------
-    session : Session
-        Active SQLAlchemy session (must be in a transaction).
-    table : Table
-    records : Sequence[ConceptEmbeddingRecord]
-        Concept metadata rows, one per embedding.
-    embeddings : ndarray
-        Float32 array of shape ``(N, D)``.
-
-    Notes
-    -----
-    vec0 has no native UPDATE support so upsert is implemented as
-    delete-then-insert.
-    """
-    for condition in _where_concept_ids(table, [r.concept_id for r in records]):
-        session.execute(delete(table).where(condition))
-
-    session.execute(
-        insert(table),
-        [
-            {
-                "concept_id": rec.concept_id,
-                "domain_id": rec.domain_id,
-                "vocabulary_id": rec.vocabulary_id,
-                "is_standard": rec.is_standard,
-                "is_valid": rec.is_valid,
-                EMBEDDING_COLUMN_NAME: _embedding_to_blob(emb),
-            }
-            for rec, emb in zip(records, embeddings)
-        ],
-    )
 
 
 def _build_knn_stmt(
@@ -358,7 +298,7 @@ def _build_knn_stmt(
         )
         .where(
             table.c[EMBEDDING_COLUMN_NAME].op("MATCH")(
-                bindparam("q_emb", _embedding_to_blob(query_vector))
+                bindparam("q_emb", embedding_to_blob(query_vector))
             ),
             column("k") == k,
         )
@@ -418,125 +358,6 @@ def query_knn_batch(
     return results
 
 
-def query_concept_ids_matching_filter(
-    session: Session,
-    table: Table,
-    concept_filter: EmbeddingConceptFilter,
-) -> set[int]:
-    """Return every ``concept_id`` in `table` satisfying `concept_filter`.
-    Used to build an exact FAISS pre-filter set, not for ranking.
-    """
-    stmt = apply_concept_filter_where(
-        select(table.c.concept_id), table.c, concept_filter, dialect=Dialect.SQLITE
-    )
-    rows = session.execute(stmt).all()
-    return {int(row[0]) for row in rows}
-
-
-def query_all_concept_ids(session: Session, table: Table) -> set[int]:
-    """Return all concept IDs stored in a vec0 table.
-
-    Parameters
-    ----------
-    session : Session
-    table : Table
-
-    Returns
-    -------
-    set[int]
-    """
-    rows = session.execute(select(table.c.concept_id)).all()
-    return {int(row[0]) for row in rows}
-
-
-def query_embedding_count_by_vocabulary(session: Session, table: Table) -> dict[str, int]:
-    """Return stored embedding counts grouped by vocabulary_id.
-
-    Parameters
-    ----------
-    session : Session
-    table : Table
-
-    Returns
-    -------
-    dict[str, int]
-        ``vocabulary_id`` to embedding count, for every vocabulary with at
-        least one stored embedding.
-    """
-    stmt = select(table.c.vocabulary_id, func.count(table.c.concept_id)).group_by(
-        table.c.vocabulary_id
-    )
-    rows = session.execute(stmt).all()
-    return {row[0]: int(row[1]) for row in rows}
-
-
-def query_embeddings_by_ids(
-    session: Session,
-    table: Table,
-    concept_ids: Sequence[int],
-) -> dict[int, ndarray]:
-    """Fetch embedding vectors for a set of concept IDs.
-
-    Parameters
-    ----------
-    session : Session
-    table : Table
-    concept_ids : Sequence[int]
-
-    Returns
-    -------
-    dict[int, ndarray]
-        Mapping of concept ID to its float32 embedding vector.
-    """
-    return {
-        int(row[0]): _blob_to_embedding(row[1])
-        for condition in _where_concept_ids(table, concept_ids)
-        for row in session.execute(
-            select(table.c.concept_id, table.c[EMBEDDING_COLUMN_NAME]).where(condition)
-        )
-    }
-
-
-def query_has_any(session: Session, table: Table) -> bool:
-    """Return ``True`` if the vec0 table contains at least one row.
-
-    Parameters
-    ----------
-    session : Session
-    table : Table
-
-    Returns
-    -------
-    bool
-    """
-    return session.execute(select(table.c.concept_id).limit(1)).first() is not None
-
-
 # ---------------------------------------------------------------------------
 # Encoding helpers
 # ---------------------------------------------------------------------------
-
-
-def query_metadata_by_ids(
-    session: Session,
-    table: Table,
-    concept_ids: Sequence[int],
-) -> list[Row]:
-    """Return filter metadata rows for the stored concepts among concept_ids.
-
-    Columns: ``concept_id``, ``domain_id``, ``vocabulary_id``, ``is_standard``,
-    ``is_valid``. Row-to-domain-object conversion is the caller's job.
-    """
-    return [
-        row
-        for condition in _where_concept_ids(table, concept_ids)
-        for row in session.execute(
-            select(
-                table.c.concept_id,
-                table.c.domain_id,
-                table.c.vocabulary_id,
-                table.c.is_standard,
-                table.c.is_valid,
-            ).where(condition)
-        )
-    ]

@@ -635,11 +635,11 @@ class TestSQLiteVecConceptIdLookups:
         return svec_backend
 
     def test_embeddings_by_ids_skip_missing_and_duplicate_ids(self, backend):
-        table = backend._storage_table(backend.get_registered_model(model_name=MODEL_NAME))
-        with backend.emb_session_factory() as session:
-            found = sqlitevec_sql.query_embeddings_by_ids(
-                session, table, [self.IDS[0], self.IDS[0], 999_999, self.IDS[2]]
-            )
+        found = backend.get_embeddings_by_concept_ids(
+            model_name=MODEL_NAME,
+            concept_ids=[self.IDS[0], self.IDS[0], 999_999, self.IDS[2]],
+            allow_missing=True,
+        )
         assert set(found) == {self.IDS[0], self.IDS[2]}
         assert np.allclose(found[self.IDS[2]], CONCEPT_EMBEDDINGS[2])
 

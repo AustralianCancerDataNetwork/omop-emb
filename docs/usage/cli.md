@@ -28,7 +28,7 @@ Run `omop-emb <group> --help` to list commands within a group.
   `pip install "omop-emb[pgvector]"`.
 - **Configured via oa-configurator**: `omop-config configure omop_emb` (see [Getting Started: Configuration](../getting-started/configuration.md)). Resolves `cdm_db`, `embedding_model_name`, and `vector_store_name`.
 - **OMOP CDM** (`cdm_db`): required only for concept ingestion
-  (`add-embeddings`, `add-embeddings-with-index`), for `prune-embeddings`, and for enriching `search` results with concept names. Not required for `list-models`, `rebuild-index`, `delete-model`, or diagnostics.
+  (`add-embeddings`, `add-embeddings-with-index`), for `prune-embeddings`, and for enriching `search` results with concept names. Not required for `init-store`, `register-model`, `list-models`, `rebuild-index`, `delete-model`, or diagnostics.
 
 ---
 
@@ -171,6 +171,32 @@ omop-emb embeddings search --query "hypertension" [OPTIONS]
 ---
 
 ## `maintenance` group
+
+### `init-store`
+
+Create the model registry and whatever the backend needs to open it, such as the pgvector extension, without registering a model or storing embeddings. Safe to re-run. Existing registrations and embeddings are left untouched.
+
+```bash
+omop-emb maintenance init-store
+```
+
+---
+
+### `register-model`
+
+Register a model with a FLAT index and create its embedding table, without embedding anything. Safe to re-run. The dimensionality comes from the model entry, or from the provider when the entry does not set it. Registering again with a different dimensionality or storage precision is rejected.
+
+```bash
+omop-emb maintenance register-model [OPTIONS]
+```
+
+| Option | Short | Default | Description |
+|---|---|---|---|
+| `--model-name` | `-m` | value configured via omop-config | Name of a `[models.*]` entry (see `omop-config models add/list`). |
+| `--metric-type` | | `cosine` | Distance metric of a new model's table. Locked in for FLAT on sqlite-vec, ignored for FLAT on pgvector and for an already registered model. |
+| `--storage-precision` | | backend default | Precision of a new model's stored vectors. `float16` is pgvector only. Ignored for an already registered model. |
+
+---
 
 ### `list-models`
 

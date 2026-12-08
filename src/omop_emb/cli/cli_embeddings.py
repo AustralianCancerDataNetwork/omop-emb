@@ -16,11 +16,10 @@ from omop_emb.backends.index_config import (
     FlatIndexConfig,
     HNSWIndexConfig,
 )
-from omop_emb.cli.cli_index_options import build_index_config
+from omop_emb.cli.utils import build_index_config, get_config, resolve_model
 from omop_emb.config import (
     IndexType,
     MetricType,
-    OmopEmbConfig,
     VectorPrecision,
     open_cdm_sessions,
 )
@@ -57,35 +56,6 @@ def consolidate_queries(
             raise ValueError("Invalid type for queries. Expected a string or a list of strings.")
     else:
         raise ValueError("No queries provided.")
-
-
-def _get_config() -> OmopEmbConfig:
-    """Load and return the active OmopEmbConfig, converting a missing-file
-    error into an actionable setup message.
-    """
-    try:
-        return OmopEmbConfig.get_config()
-    except FileNotFoundError:
-        raise RuntimeError(
-            "No omop-emb configuration file found. "
-            "Run `omop-config configure omop-emb` to set it up."
-        )
-
-
-def _resolve_model(model_name: str | None, cfg: OmopEmbConfig) -> ResolvedModel:
-    """Resolve a [models.*] entry by name, defaulting to cfg.embedding_model_name.
-
-    Converts an unknown model/provider name into an actionable setup message
-    (mirrors _get_config's FileNotFoundError handling).
-    """
-    name = model_name or cfg.embedding_model_name
-    try:
-        return Resolver.from_active_config().resolve_model(name)
-    except KeyError as exc:
-        raise RuntimeError(
-            f"{exc}. Run `omop-config models add {name}` "
-            "(and `omop-config providers add <provider-name>` first, if needed) to set it up."
-        )
 
 
 def _render_search_results(
@@ -201,8 +171,8 @@ def add_embeddings(
     ``create-index`` afterwards to upgrade to an HNSW approximate index.
     """
 
-    cfg = _get_config()
-    resolved_model = _resolve_model(model_name, cfg)
+    cfg = get_config()
+    resolved_model = resolve_model(model_name, cfg)
 
     resolved_vector_store = Resolver.from_active_config().resolve_vector_store(
         cfg.vector_store_name
@@ -425,8 +395,8 @@ def _create_index(
     build settings is kept, and only changed query-time settings are applied.
     """
 
-    cfg = _get_config()
-    resolved_model = _resolve_model(model_name, cfg)
+    cfg = get_config()
+    resolved_model = resolve_model(model_name, cfg)
 
     resolved_vector_store = Resolver.from_active_config().resolve_vector_store(
         cfg.vector_store_name
@@ -747,8 +717,8 @@ def search(
     ] = None,
 ):
 
-    cfg = _get_config()
-    resolved_model = _resolve_model(model_name, cfg)
+    cfg = get_config()
+    resolved_model = resolve_model(model_name, cfg)
 
     queries_generator = consolidate_queries(queries=queries, queries_file=queries_file)
     resolved_vector_store = Resolver.from_active_config().resolve_vector_store(

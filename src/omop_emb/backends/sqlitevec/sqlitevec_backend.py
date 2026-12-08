@@ -12,7 +12,7 @@ from typing import ClassVar
 
 from numpy import ndarray
 from oa_configurator import Dialect
-from sqlalchemy import Engine, MetaData, Table, text
+from sqlalchemy import Engine, MetaData, Table, delete, func, insert, select, text
 from sqlalchemy.exc import OperationalError
 
 try:
@@ -28,27 +28,24 @@ from omop_emb.backends.base_backend import (
     EmbeddingBackend,
 )
 from omop_emb.backends.capabilities import BackendCapabilities, IndexCapabilities
+from omop_emb.backends.db_utils import apply_concept_filter_where
+from omop_emb.backends.embedding_table import EMBEDDING_COLUMN_NAME
 from omop_emb.backends.index_config import FlatIndexConfig, IndexConfig
 from omop_emb.backends.sqlitevec.sqlitevec_sql import (
+    blob_to_embedding,
     database_size,
     ddl_create_vec0,
     ddl_drop_vec0,
     declared_metric,
-    dml_delete_rows,
-    dml_upsert_rows,
+    embedding_to_blob,
     freelist_pages,
-    query_all_concept_ids,
-    query_concept_ids_matching_filter,
-    query_embedding_count_by_vocabulary,
-    query_embeddings_by_ids,
-    query_has_any,
     query_knn_batch,
-    query_metadata_by_ids,
     reclaimable_chunks,
     recreate_vec0,
     sqlite_vec_table_descriptor,
     table_exists,
     vacuum_database,
+    where_concept_ids,
 )
 from omop_emb.config import BackendType, IndexType, MetricType, SearchMode
 from omop_emb.model_registry import EmbeddingModelRecord
@@ -264,13 +261,24 @@ class SQLiteVecEmbeddingBackend(EmbeddingBackend[Table]):
         records: Sequence[ConceptEmbeddingRecord],
         embeddings: EmbeddingArray,
     ) -> None:
+        """Delete-then-insert, because vec0 has no native UPDATE."""
         table = self._storage_table(model_record)
         with self.emb_session_factory.begin() as session:
-            dml_upsert_rows(
-                session=session,
-                table=table,
-                records=records,
-                embeddings=embeddings,
+            for condition in where_concept_ids(table, [r.concept_id for r in records]):
+                session.execute(delete(table).where(condition))
+            session.execute(
+                insert(table),
+                [
+                    {
+                        "concept_id": rec.concept_id,
+                        "domain_id": rec.domain_id,
+                        "vocabulary_id": rec.vocabulary_id,
+                        "is_standard": rec.is_standard,
+                        "is_valid": rec.is_valid,
+                        EMBEDDING_COLUMN_NAME: embedding_to_blob(emb),
+                    }
+                    for rec, emb in zip(records, embeddings)
+                ],
             )
 
     def _delete_embeddings_impl(
@@ -280,8 +288,14 @@ class SQLiteVecEmbeddingBackend(EmbeddingBackend[Table]):
         concept_ids: Sequence[int],
     ) -> int:
         table = self._storage_table(model_record)
+        existing = 0
         with self.emb_session_factory.begin() as session:
-            return dml_delete_rows(session=session, table=table, concept_ids=concept_ids)
+            for condition in where_concept_ids(table, concept_ids):
+                existing += session.execute(
+                    select(func.count()).select_from(table).where(condition)
+                ).scalar_one()
+                session.execute(delete(table).where(condition))
+        return int(existing)
 
     # ------------------------------------------------------------------
     # Core read operations
@@ -294,12 +308,13 @@ class SQLiteVecEmbeddingBackend(EmbeddingBackend[Table]):
     ) -> Mapping[int, ndarray]:
         table = self._storage_table(model_record)
         with self.emb_session_factory() as session:
-            result = query_embeddings_by_ids(
-                session=session,
-                table=table,
-                concept_ids=concept_ids,
-            )
-        return result
+            return {
+                int(row[0]): blob_to_embedding(row[1])
+                for condition in where_concept_ids(table, concept_ids)
+                for row in session.execute(
+                    select(table.c.concept_id, table.c[EMBEDDING_COLUMN_NAME]).where(condition)
+                )
+            }
 
     def _get_nearest_concepts_impl(
         self,
@@ -344,12 +359,12 @@ class SQLiteVecEmbeddingBackend(EmbeddingBackend[Table]):
     def _has_any_embeddings_impl(self, *, model_record: EmbeddingModelRecord) -> bool:
         table = self._storage_table(model_record)
         with self.emb_session_factory() as session:
-            return query_has_any(session=session, table=table)
+            return session.execute(select(table.c.concept_id).limit(1)).first() is not None
 
     def _get_all_stored_concept_ids_impl(self, *, model_record: EmbeddingModelRecord) -> set[int]:
         table = self._storage_table(model_record)
         with self.emb_session_factory() as session:
-            return query_all_concept_ids(session=session, table=table)
+            return {int(row[0]) for row in session.execute(select(table.c.concept_id))}
 
     def _get_concept_filter_metadata_impl(
         self,
@@ -357,11 +372,21 @@ class SQLiteVecEmbeddingBackend(EmbeddingBackend[Table]):
         model_record: EmbeddingModelRecord,
         concept_ids: Sequence[int],
     ) -> Mapping[int, ConceptEmbeddingRecord]:
-        if not concept_ids:
-            return {}
         table = self._storage_table(model_record)
         with self.emb_session_factory() as session:
-            rows = query_metadata_by_ids(session=session, table=table, concept_ids=concept_ids)
+            rows = [
+                row
+                for condition in where_concept_ids(table, concept_ids)
+                for row in session.execute(
+                    select(
+                        table.c.concept_id,
+                        table.c.domain_id,
+                        table.c.vocabulary_id,
+                        table.c.is_standard,
+                        table.c.is_valid,
+                    ).where(condition)
+                )
+            ]
         return {
             int(row[0]): ConceptEmbeddingRecord(
                 concept_id=int(row[0]),
@@ -380,16 +405,19 @@ class SQLiteVecEmbeddingBackend(EmbeddingBackend[Table]):
         concept_filter: EmbeddingConceptFilter,
     ) -> set[int]:
         table = self._storage_table(model_record)
+        stmt = apply_concept_filter_where(
+            select(table.c.concept_id), table.c, concept_filter, dialect=self.dialect
+        )
         with self.emb_session_factory() as session:
-            return query_concept_ids_matching_filter(
-                session=session,
-                table=table,
-                concept_filter=concept_filter,
-            )
+            return {int(row[0]) for row in session.execute(stmt)}
 
     def _get_embedding_count_by_vocabulary_impl(
         self, *, model_record: EmbeddingModelRecord
     ) -> Mapping[str, int]:
         table = self._storage_table(model_record)
+        stmt = select(table.c.vocabulary_id, func.count(table.c.concept_id)).group_by(
+            table.c.vocabulary_id
+        )
         with self.emb_session_factory() as session:
-            return query_embedding_count_by_vocabulary(session=session, table=table)
+            rows = session.execute(stmt).all()
+        return {row[0]: int(row[1]) for row in rows}

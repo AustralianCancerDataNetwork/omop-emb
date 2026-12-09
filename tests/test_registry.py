@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 import sqlalchemy as sa
-from oa_configurator import ensure_schema, qualified
+from oa_configurator import ensure_schema
 from sqlalchemy.exc import IntegrityError
 
 from omop_emb.backends.index_config import FlatIndexConfig, HNSWIndexConfig
@@ -16,10 +16,6 @@ from omop_emb.model_registry import (
     RegistryManager,
     ensure_registry_table,
     registry_reader_engine,
-)
-from omop_emb.model_registry.model_registry_orm import (
-    registry_has_column,
-    resolve_registry_physical_schema,
 )
 from omop_emb.utils.errors import LegacyRegistryError, ModelRegistrationConflictError
 
@@ -387,8 +383,7 @@ def test_unreadable_registry_signatures_are_rejected(signature, error_match):
         ensure_registry_table(engine)
     if signature == "legacy":
         assert "without per-store scoping" in str(exc_info.value)
-        assert "migration script is not available yet" in str(exc_info.value)
-        assert "oa-configurator/issues/40" in str(exc_info.value)
+        assert "not available yet" not in str(exc_info.value)
         assert (
             "uv run https://raw.githubusercontent.com/AustralianCancerDataNetwork/oa-configurator/main/migrations/to_v2.py"
             in str(exc_info.value)
@@ -452,61 +447,3 @@ def test_registry_reader_engine_maps_the_registry_schema(pg_db):
         assert translate_map[REGISTRY_SCHEMA_KEY] == MODEL_REGISTRY_SCHEMA
     finally:
         engine.dispose()
-
-
-def _drop_precision_column(engine: sa.Engine) -> None:
-    """Make the registry look as an older omop-emb left it, without the precision column."""
-    with engine.begin() as connection:
-        table = qualified(
-            connection,
-            ModelRegistry.__tablename__,
-            physical_schema=resolve_registry_physical_schema(connection),
-        )
-        connection.exec_driver_sql(f"ALTER TABLE {table} DROP COLUMN storage_precision")
-
-
-def _register_with_precision(engine: sa.Engine, precision: VectorPrecision | None):
-    return RegistryManager(engine).register_model(
-        model_name=MODEL_NAME,
-        provider_type=PROVIDER_TYPE,
-        index_config=FLAT,
-        dimensions=EMBEDDING_DIM,
-        storage_precision=precision,
-    )
-
-
-def _assert_registry_upgrade_keeps_rows(engine: sa.Engine) -> None:
-    _register_with_precision(engine, VectorPrecision.FLOAT32)
-    _drop_precision_column(engine)
-    assert not registry_has_column(engine, "storage_precision")
-
-    (record,) = RegistryManager(engine).get_registered_models()
-    assert record.model_name == MODEL_NAME
-    assert record.storage_precision is None
-
-    ensure_registry_table(engine)
-    ensure_registry_table(engine)
-    assert registry_has_column(engine, "storage_precision")
-
-    manager = RegistryManager(engine)
-    (record,) = manager.get_registered_models()
-    assert record.storage_precision is None
-    other = manager.register_model(
-        model_name=f"{MODEL_NAME}-new",
-        provider_type=PROVIDER_TYPE,
-        index_config=FLAT,
-        dimensions=EMBEDDING_DIM,
-        storage_precision=VectorPrecision.FLOAT16,
-    )
-    assert other.storage_precision == VectorPrecision.FLOAT16
-
-
-@pytest.mark.unit
-def test_registry_without_the_precision_column_is_readable_and_upgraded_by_a_writer(svec_engine):
-    _assert_registry_upgrade_keeps_rows(svec_engine)
-
-
-@pytest.mark.pgvector
-@pytest.mark.integration
-def test_registry_upgrade_adds_the_precision_column_on_postgres(pg_engine):
-    _assert_registry_upgrade_keeps_rows(pg_engine)

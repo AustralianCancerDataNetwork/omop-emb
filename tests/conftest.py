@@ -19,16 +19,21 @@ from oa_configurator import (
     Resolver,
     SchemaClaim,
     StackConfig,
+    database_config_name_of,
+    qualified,
 )
 
+from omop_emb import migrate
 from omop_emb.backends.base_backend import (
     ConceptEmbeddingRecord,
     EmbeddingBackend,
     EmbeddingStoreReader,
+    open_vector_store_writer,
 )
 from omop_emb.backends.index_config import FlatIndexConfig
 from omop_emb.backends.sqlitevec import SQLiteVecEmbeddingBackend
 from omop_emb.backends.sqlitevec.sqlitevec_backend import _load_sqlite_vec
+from omop_emb.backends.sqlitevec.sqlitevec_sql import ddl_drop_vec0
 from omop_emb.config import (
     MODEL_REGISTRY_SCHEMA,
     REGISTRY_SCHEMA_KEY,
@@ -38,6 +43,10 @@ from omop_emb.config import (
     SearchMode,
 )
 from omop_emb.model_registry import ensure_registry_table, registry_writer_engine
+from omop_emb.model_registry.model_registry_orm import (
+    ModelRegistry,
+    resolve_registry_physical_schema,
+)
 from omop_emb.model_registry.model_registry_types import EmbeddingModelRecord
 from omop_emb.utils.embedding_utils import (
     EmbeddingArray,
@@ -418,6 +427,68 @@ def registered_model(store: Any, model_name: str) -> EmbeddingModelRecord:
     record = store.get_registered_model(model_name=model_name)
     assert record is not None, f"{model_name!r} is not registered"
     return record
+
+
+def make_pre_cosine_table(
+    backend: EmbeddingBackend[Any], record: EmbeddingModelRecord, vectors: np.ndarray
+) -> None:
+    """Replace the storage table with one created without a declared metric."""
+    table = record.storage_identifier
+    with backend.emb_engine.begin() as conn:
+        conn.execute(sa.text(ddl_drop_vec0(table)))
+        conn.execute(
+            sa.text(
+                f'CREATE VIRTUAL TABLE "{table}" USING vec0(concept_id INTEGER PRIMARY KEY, '
+                "domain_id TEXT METADATA, vocabulary_id TEXT METADATA, "
+                "is_standard BOOLEAN METADATA, is_valid BOOLEAN METADATA DEFAULT 1, "
+                f"embedding FLOAT[{vectors.shape[1]}])"
+            )
+        )
+        for i, vector in enumerate(vectors, start=1):
+            conn.execute(
+                sa.text(
+                    f'INSERT INTO "{table}"(concept_id, domain_id, vocabulary_id, is_standard, is_valid, embedding) '
+                    "VALUES (:i, 'Condition', 'SNOMED', 1, 1, :v)"
+                ),
+                {"i": i, "v": vector.astype(np.float32).tobytes()},
+            )
+    backend._table_cache.clear()
+
+
+def version_table_of(bind: sa.Engine | sa.Connection) -> str:
+    store = database_config_name_of(bind)
+    assert store is not None
+    return migrate.version_table_name(store)
+
+
+def make_pre_version_store(engine: sa.Engine) -> None:
+    """Make a registry look as a release that recorded no schema revision left it."""
+    with engine.begin() as connection:
+        schema = resolve_registry_physical_schema(connection)
+        registry = qualified(connection, ModelRegistry.__tablename__, physical_schema=schema)
+        version_table = qualified(connection, version_table_of(connection), physical_schema=schema)
+        connection.exec_driver_sql(f"DROP TABLE {version_table}")
+        connection.exec_driver_sql(f"ALTER TABLE {registry} DROP COLUMN storage_precision")
+
+
+@pytest.fixture
+def resolved_store(tmp_path):
+    return sqlite_resolved_vector_store(str(tmp_path / "store.db"))
+
+
+@pytest.fixture
+def pre_version_store(resolved_store):
+    """A sqlite-vec store as a release without recorded revisions left it."""
+    with open_vector_store_writer(resolved_store) as backend:
+        record = register_flat(backend)
+        backend.upsert_embeddings(
+            model_name=MODEL_NAME, records=CONCEPT_RECORDS, embeddings=CONCEPT_EMBEDDINGS
+        )
+        make_pre_cosine_table(backend, record, CONCEPT_EMBEDDINGS)
+        make_pre_version_store(backend.emb_engine)
+        with backend.emb_engine.begin() as connection:
+            connection.execute(sa.update(ModelRegistry).values(metric_type=None))
+    return resolved_store
 
 
 def drop_all_models(backend: EmbeddingBackend[Any]) -> None:

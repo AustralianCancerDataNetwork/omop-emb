@@ -174,7 +174,7 @@ omop-emb embeddings search --query "hypertension" [OPTIONS]
 
 ### `init-store`
 
-Create the model registry and whatever the backend needs to open it, such as the pgvector extension, without registering a model or storing embeddings. Safe to re-run. Existing registrations and embeddings are left untouched.
+Create the model registry and whatever the backend needs to open it, such as the pgvector extension, without registering a model or storing embeddings. A new store is recorded at the current schema revision (see the `migrate` group). Safe to re-run. Existing registrations and embeddings are left untouched.
 
 ```bash
 omop-emb maintenance init-store
@@ -433,6 +433,86 @@ omop-emb maintenance import --bundle-file model.h5
 Point `faiss_cache_dir` (or `--cache-dir`) at the copied cache directory: `check-faiss-cache` now reports it as fresh, since the freshly-registered model is backdated to the bundle's `exported_at`, which the shipped cache's own `exported_at` is newer than.
 
 **Caveat**: passing `--rebuild-index` (or running `rebuild-index` at any point afterward) bumps the registry's `updated_at` back to "now" and invalidates any cache shipped this way. Run `build-faiss-cache` again in that case. This only matters when the bundle's `index_config` is HNSW (registration always starts as FLAT); for FLAT bundles, skip `--rebuild-index` and the shipped cache stays valid.
+
+---
+
+## `migrate` group
+
+Each store records the schema revision it is at, and every command refuses a store whose revision differs from the one the installed omop-emb expects. A store created by this release is recorded at the current revision. A store from an earlier release records none and is refused with the command to run:
+
+```bash
+omop-emb migrate upgrade
+```
+
+Revisions cannot be reversed, so back up the store first. A registry from before per-store scoping (omop-emb 2.x and earlier) needs the oa-configurator script `migrations/to_v2.py` first.
+
+### `status`
+
+Show the store's revision and the revisions it is missing. Exits 1 when the store needs an upgrade or is newer than the installed omop-emb. A store nothing has been created in yet needs no upgrade.
+
+```bash
+omop-emb migrate status
+```
+
+---
+
+### `history`
+
+List the schema revisions, oldest first.
+
+```bash
+omop-emb migrate history
+```
+
+---
+
+### `upgrade`
+
+Apply the pending revisions. Each revision can be run again without effect.
+
+```bash
+omop-emb migrate upgrade [--to REVISION] [--dry-run]
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--to` | latest revision | Revision to stop at. |
+| `--dry-run` | `False` | List the revisions that would run and change nothing. |
+
+A store nothing has been created in yet is recorded at the latest revision without running any. Revision `0001` brings a store created before revisions were recorded to the baseline schema.
+
+1. It adds the `storage_precision` column to the registry when it is missing.
+2. On sqlite-vec it recreates each table that declares another metric than its registry row, from the stored vectors. A row that records no metric takes the metric its table declares, or cosine when the table declares none.
+
+---
+
+### `stamp`
+
+Record a revision without changing the schema, for a store whose schema was already changed by hand.
+
+```bash
+omop-emb migrate stamp REVISION [--yes]
+```
+
+---
+
+### `faiss-cache`
+
+Find the unused `metadata.npz` files that older FAISS caches left behind. Without `--apply` it only lists them. The cached indexes themselves stay valid.
+
+```bash
+omop-emb migrate faiss-cache --cache-dir <DIR> [--apply]
+```
+
+---
+
+### `new`
+
+For omop-emb developers. Write the next revision file, with the next sequential id, into the installed package.
+
+```bash
+omop-emb migrate new "Add the classification column"
+```
 
 ---
 

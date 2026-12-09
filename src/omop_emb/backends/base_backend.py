@@ -36,6 +36,7 @@ from omop_emb.config import (
     VectorPrecision,
     parse_backend_type,
 )
+from omop_emb.migrate import check_store_revision
 from omop_emb.model_registry import (
     EmbeddingModelRecord,
     RegistryManager,
@@ -1405,6 +1406,29 @@ def _backend_class_for(backend_type: BackendType, *, dialect: str) -> type[Embed
         raise UnknownEmbeddingBackendError(f"Unknown backend type {backend_type!r}.")
 
 
+def _writer_engine(backend_type: str | BackendType, database: ResolvedDatabase) -> Engine:
+    """Writable engine on *database* for *backend_type*: registry claim registered, registry table ensured.
+
+    Does not check the store's schema revision.
+    """
+    resolved_backend = _parse_backend_type(backend_type)
+    return registry_writer_engine(
+        database,
+        extensions=_extensions_for(resolved_backend, writable=True),
+        connect_args=_connect_args_for(resolved_backend, writable=True),
+    )
+
+
+def _verified(engine: Engine, *, writable: bool) -> Engine:
+    """Return *engine* once its store is at the installed schema revision, else dispose it and raise."""
+    try:
+        check_store_revision(engine, writable=writable)
+    except BaseException:
+        engine.dispose()
+        raise
+    return engine
+
+
 def _open_writer(
     backend_type: str | BackendType,
     *,
@@ -1415,16 +1439,18 @@ def _open_writer(
     Every backend, including an in-memory sqlite-vec store, is backed by a
     real database entry: ``sqlite:///:memory:`` is still a ``database`` whose
     connection has ``dialect='sqlite'``.
+
+    Raises
+    ------
+    StoreVersionError
+        If the store is not at the installed schema revision. A new store is
+        stamped with it.
     """
     resolved_backend = _parse_backend_type(backend_type)
     backend_cls = _backend_class_for(
         resolved_backend, dialect=make_url(database.connection.url).get_backend_name()
     )
-    emb_engine = registry_writer_engine(
-        database,
-        extensions=_extensions_for(resolved_backend, writable=True),
-        connect_args=_connect_args_for(resolved_backend, writable=True),
-    )
+    emb_engine = _verified(_writer_engine(resolved_backend, database), writable=True)
     logger.info(f"Using {resolved_backend.value} backend with engine: {emb_engine.url}")
     return backend_cls(emb_engine=emb_engine)
 
@@ -1435,6 +1461,12 @@ def open_vector_store_writer(resolved: ResolvedVectorStore) -> EmbeddingBackend:
     Registers the registry's schema claim and ensures its table. Reserve this
     for a CLI/entry-point boundary; library code should receive an
     ``EmbeddingBackend`` as a parameter instead.
+
+    Raises
+    ------
+    StoreVersionError
+        If the store is not at the installed schema revision, in which case
+        ``omop-emb migrate upgrade`` brings it there. A new store is stamped with it.
     """
     return _open_writer(resolved.backend_type, database=resolved.database)
 
@@ -1448,6 +1480,11 @@ def open_vector_store_reader(resolved: ResolvedVectorStore) -> EmbeddingStoreRea
         1. @writes methods raise ReadOnlyStoreError at the Python level.
         2. The database connection itself is opened in read-only mode.
     - A store that's never been set up reports an empty registry instead of raising.
+
+    Raises
+    ------
+    StoreVersionError
+        If the store is not at the installed schema revision.
     """
     resolved_backend = _parse_backend_type(resolved.backend_type)
     database = resolved.database
@@ -1465,9 +1502,12 @@ def open_vector_store_reader(resolved: ResolvedVectorStore) -> EmbeddingStoreRea
         if substituted is not database:
             connect_args = {}
         database = substituted
-    emb_engine = registry_reader_engine(
-        database,
-        extensions=_extensions_for(resolved_backend, writable=False),
-        connect_args=connect_args,
+    emb_engine = _verified(
+        registry_reader_engine(
+            database,
+            extensions=_extensions_for(resolved_backend, writable=False),
+            connect_args=connect_args,
+        ),
+        writable=False,
     )
     return backend_cls(emb_engine=emb_engine, writable=False)

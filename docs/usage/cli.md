@@ -444,7 +444,7 @@ Each store records the schema revision it is at, and every command refuses a sto
 omop-emb migrate upgrade
 ```
 
-Revisions cannot be reversed, so back up the store first. A registry from before per-store scoping (omop-emb 2.x and earlier) needs the oa-configurator script `migrations/to_v2.py` first.
+Revisions cannot be reversed, so back up the store first. A registry from before per-store scoping (omop-emb 2.x and earlier) needs the oa-configurator script `migrations/to_v2.py` first, see [Upgrading](upgrading.md).
 
 ### `status`
 

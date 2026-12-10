@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
-import re
 from pathlib import Path
 
 from oa_configurator import Bindable, database_config_name_of
-from oa_configurator.migrations import MigrationSpec, ensure_revision
+from oa_configurator.migrations import MigrationSpec, ensure_revision, version_table_name
 
 from omop_emb.model_registry.model_registry_orm import (
     resolve_registry_physical_schema,
@@ -17,35 +15,12 @@ from omop_emb.utils.errors import StoreVersionError
 
 MIGRATE_COMMAND = "omop-emb migrate"
 VERSION_TABLE_PREFIX = "omop_emb_alembic_version"
-_MAX_IDENTIFIER_LENGTH = 63
-
-
-def version_table_name(database_config_name: str) -> str:
-    """Name of the table that records the revision of one store.
-
-    Parameters
-    ----------
-    database_config_name : str
-        The ``[databases.*]`` entry the store belongs to.
-
-    Returns
-    -------
-    str
-        A readable name, shortened with a hash when it would exceed the
-        identifier limit.
-    """
-    slug = re.sub(r"[^a-z0-9_]+", "_", database_config_name.lower()).strip("_")
-    name = f"{VERSION_TABLE_PREFIX}_{slug}"
-    if len(name) <= _MAX_IDENTIFIER_LENGTH:
-        return name
-    digest = hashlib.sha1(database_config_name.encode()).hexdigest()[:10]
-    return f"{name[: _MAX_IDENTIFIER_LENGTH - len(digest) - 1]}_{digest}"
 
 
 def _version_table(bind: Bindable) -> str:
     store = database_config_name_of(bind)
     assert store is not None, "the registry engine functions name the engine's store"
-    return version_table_name(store)
+    return version_table_name(VERSION_TABLE_PREFIX, store)
 
 
 SPEC = MigrationSpec(

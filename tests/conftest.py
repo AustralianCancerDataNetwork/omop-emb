@@ -22,6 +22,7 @@ from oa_configurator import (
     database_config_name_of,
     qualified,
 )
+from oa_configurator.migrations import version_table_name
 
 from omop_emb import migrate
 from omop_emb.backends.base_backend import (
@@ -458,7 +459,7 @@ def make_pre_cosine_table(
 def version_table_of(bind: sa.Engine | sa.Connection) -> str:
     store = database_config_name_of(bind)
     assert store is not None
-    return migrate.version_table_name(store)
+    return version_table_name(migrate.VERSION_TABLE_PREFIX, store)
 
 
 def make_pre_version_store(engine: sa.Engine) -> None:

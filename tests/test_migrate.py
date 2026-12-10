@@ -14,6 +14,7 @@ from oa_configurator.migrations import (
     stamp,
     upgrade,
     validate_chain,
+    version_table_name,
 )
 
 from omop_emb import migrate
@@ -181,13 +182,11 @@ def test_stamp_records_a_revision_without_changing_the_schema(pre_version_store)
     engine.dispose()
 
 
-def test_version_table_names_stay_within_the_identifier_limit() -> None:
-    long_name = "store_" + "x" * 100
-    name = migrate.version_table_name(long_name)
-
-    assert len(name) <= 63
-    assert name != migrate.version_table_name(long_name + "y")
-    assert migrate.version_table_name("My Store") == "omop_emb_alembic_version_my_store"
+def test_version_table_is_named_after_the_store() -> None:
+    assert (
+        version_table_name(migrate.VERSION_TABLE_PREFIX, "My Store")
+        == "omop_emb_alembic_version_my_store"
+    )
 
 
 @pytest.mark.pgvector

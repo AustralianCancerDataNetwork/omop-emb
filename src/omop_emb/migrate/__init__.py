@@ -7,13 +7,7 @@ import re
 from pathlib import Path
 
 from oa_configurator import Bindable, database_config_name_of
-from oa_configurator.migrations import (
-    HEAD,
-    MigrationSpec,
-    SchemaRevisionError,
-    check_revision,
-    stamp,
-)
+from oa_configurator.migrations import MigrationSpec, ensure_revision
 
 from omop_emb.model_registry.model_registry_orm import (
     resolve_registry_physical_schema,
@@ -72,11 +66,11 @@ def check_store_revision(bind: Bindable, *, writable: bool) -> None:
     StoreVersionError
         If the store is behind, ahead of, or records no revision although it holds data.
     """
-    try:
-        is_new = check_revision(
-            SPEC, bind, is_new=store_is_new, hint=f"Run `{MIGRATE_COMMAND} upgrade`."
-        )
-    except SchemaRevisionError as exc:
-        raise StoreVersionError(str(exc), current=exc.current, expected=exc.expected) from exc
-    if is_new and writable:
-        stamp(SPEC, bind, HEAD)
+    ensure_revision(
+        SPEC,
+        bind,
+        is_new=store_is_new,
+        hint=f"Run `{MIGRATE_COMMAND} upgrade`.",
+        writable=writable,
+        error=StoreVersionError,
+    )

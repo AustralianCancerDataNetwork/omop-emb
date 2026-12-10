@@ -5,8 +5,8 @@ from __future__ import annotations
 import logging
 
 import sqlalchemy as sa
-from alembic import op
 from oa_configurator import database_config_name_of
+from oa_configurator.migrations import add_column_if_missing
 from sqlalchemy import Connection, Enum
 from sqlalchemy.orm import Session
 
@@ -27,17 +27,10 @@ logger = logging.getLogger(__name__)
 
 def add_registry_storage_precision(connection: Connection) -> None:
     """Add the nullable ``storage_precision`` column to a registry that lacks it."""
-    schema = resolve_registry_physical_schema(connection)
-    columns = {
-        column["name"]
-        for column in sa.inspect(connection).get_columns(ModelRegistry.__tablename__, schema=schema)
-    }
-    if "storage_precision" in columns:
-        return
-    op.add_column(
+    add_column_if_missing(
         ModelRegistry.__tablename__,
         sa.Column("storage_precision", Enum(VectorPrecision, native_enum=False), nullable=True),
-        schema=schema,
+        schema=resolve_registry_physical_schema(connection),
     )
 
 

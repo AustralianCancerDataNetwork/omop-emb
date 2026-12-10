@@ -199,6 +199,6 @@ Stored vectors carry no metric. A model carries one only when its backend needs 
 
     Without `--metric-type` the metric is cosine. `MATCH` returns at most 4096 results per query, so a larger `k` raises.
 
-    A table created by an earlier version has no declared metric and raises `LegacyVectorTableError` when it is first used. The same command without `--metric-type` recreates it with cosine.
+    A table created by an earlier version has no declared metric. `omop-emb migrate upgrade` recreates it with the metric of its registry row, or cosine when the row records none.
 
     Deleted rows leave space that `VACUUM` alone does not return, because vec0 stores rows in chunks and does not refill the free slots of an earlier one. `maintenance prune-embeddings --apply --compact` recreates the table to return it.

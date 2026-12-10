@@ -13,6 +13,9 @@ from . import (
 from . import (
     cli_maintenance as maintenance,
 )
+from . import (
+    cli_migrate as migrate,
+)
 
 app = typer.Typer(rich_markup_mode="rich", help="CLI Manager for OMOP embeddings and utilities.")
 
@@ -34,6 +37,7 @@ def _main(
 
 app.add_typer(embeddings.app, name="embeddings")
 app.add_typer(maintenance.app, name="maintenance")
+app.add_typer(migrate.app, name="migrate")
 app.add_typer(diagnostics.app, name="diagnostics")
 
 if __name__ == "__main__":

@@ -82,41 +82,32 @@ def _populate(store):
 
 
 def _same_database_stores(path, second_path=None):
+    """Two stores, each resolved from a stack of its own, over *path* and *second_path*.
+
+    One stack cannot hold two entries on one SQLite file, but two config files
+    can, and the shared registry is the guard that still sees both.
+    """
     second_path = second_path or path
-    if str(second_path) == str(path):
-        connections = {
-            "shared": ConnectionConfig(dialect=Dialect.SQLITE, database_name=str(path)),
-        }
-        store_connections = {"store_a": "shared", "store_b": "shared"}
-    else:
-        connections = {
-            "store_a_connection": ConnectionConfig(dialect=Dialect.SQLITE, database_name=str(path)),
-            "store_b_connection": ConnectionConfig(
-                dialect=Dialect.SQLITE, database_name=str(second_path)
-            ),
-        }
-        store_connections = {
-            "store_a": "store_a_connection",
-            "store_b": "store_b_connection",
-        }
-    config = StackConfig.for_session(
-        connections=connections,
-        databases={
-            name: GenericDatabaseConfig(connection=connection)
-            for name, connection in store_connections.items()
-        },
-    )
-    resolver = Resolver(config)
-    return resolver, tuple(
-        ResolvedVectorStore(
-            name=name,
-            backend_type=BackendType.SQLITEVEC.value,
-            database=resolver.resolve_database(name),
-            faiss_cache_dir=None,
-            configuration={},
+    stores = []
+    for name, database_path in (("store_a", path), ("store_b", second_path)):
+        config = StackConfig.for_session(
+            connections={
+                "connection": ConnectionConfig(
+                    dialect=Dialect.SQLITE, database_name=str(database_path)
+                )
+            },
+            databases={name: GenericDatabaseConfig(connection="connection")},
         )
-        for name in ("store_a", "store_b")
-    )
+        stores.append(
+            ResolvedVectorStore(
+                name=name,
+                backend_type=BackendType.SQLITEVEC.value,
+                database=Resolver(config).resolve_database(name),
+                faiss_cache_dir=None,
+                configuration={},
+            )
+        )
+    return tuple(stores)
 
 
 def test_every_public_backend_member_is_classified_exactly_once():
@@ -198,7 +189,7 @@ def test_one_store_per_model_on_same_sqlite_file(tmp_path, use_path_alias):
     real_path = tmp_path / "shared.db"
     alias_path = tmp_path / "alias.db"
     second_path = alias_path if use_path_alias else real_path
-    _, (store_a, store_b) = _same_database_stores(real_path, second_path)
+    store_a, store_b = _same_database_stores(real_path, second_path)
     with open_vector_store_writer(store_a) as first:
         record_a = first.register_model(
             model_name=_MODEL,
@@ -246,7 +237,7 @@ def test_one_store_per_model_on_same_sqlite_file(tmp_path, use_path_alias):
 
 
 def test_same_model_can_register_in_different_sqlite_databases(tmp_path):
-    _, (store_a, store_b) = _same_database_stores(tmp_path / "store-a.db", tmp_path / "store-b.db")
+    store_a, store_b = _same_database_stores(tmp_path / "store-a.db", tmp_path / "store-b.db")
     with open_vector_store_writer(store_a) as first, open_vector_store_writer(store_b) as second:
         record_a = first.register_model(
             model_name=_MODEL,
@@ -264,7 +255,7 @@ def test_same_model_can_register_in_different_sqlite_databases(tmp_path):
 
 
 def test_concurrent_cross_store_registration_on_sqlite_has_one_winner(tmp_path):
-    _, (store_a, store_b) = _same_database_stores(tmp_path / "concurrent.db")
+    store_a, store_b = _same_database_stores(tmp_path / "concurrent.db")
     # Initialize the shared registry before the concurrent registration calls.
     with open_vector_store_writer(store_a) as first, open_vector_store_writer(store_b) as second:
 
@@ -294,7 +285,7 @@ def test_concurrent_cross_store_registration_on_sqlite_has_one_winner(tmp_path):
 def test_prerelease_registry_without_model_unique_constraint_still_refuses_second_store(tmp_path):
     import sqlalchemy as sa
 
-    _, (store_a, store_b) = _same_database_stores(tmp_path / "prerelease.db")
+    store_a, store_b = _same_database_stores(tmp_path / "prerelease.db")
     with open_vector_store_writer(store_a) as writer:
         engine = writer.emb_engine
         table = table_for(ModelRegistry).to_metadata(sa.MetaData())
@@ -329,7 +320,7 @@ def test_prerelease_registry_without_model_unique_constraint_still_refuses_secon
 def test_register_model_does_not_read_active_config(tmp_path, monkeypatch):
     import oa_configurator
 
-    _, (store_a, _) = _same_database_stores(tmp_path / "without-config.db")
+    store_a, _ = _same_database_stores(tmp_path / "without-config.db")
 
     def no_active_config(cls):
         raise FileNotFoundError("no active config")

@@ -22,6 +22,7 @@ pytest.importorskip("pgvector", reason="omop-emb[pgvector] not installed: skippi
 import sqlalchemy as sa
 from oa_configurator import Role, physical_schema_of, qualified
 from oa_configurator.testing import resolve_with_role_schemas, scoped_test_schema
+from omop_alchemy.cdm.query import ConceptFilter
 from sqlalchemy import event as sa_event
 
 from omop_emb.backends.base_backend import ConceptEmbeddingRecord, _open_writer
@@ -38,7 +39,6 @@ from omop_emb.config import (
 )
 from omop_emb.model_registry import ModelRegistry, RegistryManager, registry_reader_engine
 from omop_emb.model_registry.model_registry_orm import resolve_registry_physical_schema
-from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
 from omop_emb.utils.errors import UnsupportedIndexConfigError
 
 from .conftest import (
@@ -255,7 +255,7 @@ class TestPGVectorHNSWBackend:
                 metric_type=MetricType.L2,
                 k=3,
                 query_embeddings=vectors[[0]],
-                concept_filter=EmbeddingConceptFilter(domains=("Condition",)),
+                concept_filter=ConceptFilter(domains=("Condition",)),
                 search_mode=mode,
             )
             return matches
@@ -421,7 +421,7 @@ class TestPGVectorHNSWBackend:
             model_name=MODEL_NAME,
             metric_type=MetricType.L2,
             query_embeddings=QUERY_EMBEDDING,
-            concept_filter=EmbeddingConceptFilter(domains=("Condition",)) if filtered else None,
+            concept_filter=ConceptFilter(domains=("Condition",)) if filtered else None,
             k=k,
             search_mode=search_mode,
         )[0]
@@ -1061,7 +1061,7 @@ class TestPGVectorPartialIndexes:
             model_name=MODEL_NAME,
             metric_type=MetricType.L2,
             query_embeddings=np.full((1, EMBEDDING_DIM), 0.5, dtype=np.float32),
-            concept_filter=EmbeddingConceptFilter(domains=(domain,)),
+            concept_filter=ConceptFilter(domains=(domain,)),
             k=10,
         )
 
@@ -1231,7 +1231,7 @@ class TestPGVectorPartialIndexRouting:
         )
         record = registered_model(pg_backend, MODEL_NAME)
 
-        def choose(concept_filter: EmbeddingConceptFilter | None) -> str:
+        def choose(concept_filter: ConceptFilter | None) -> str:
             captured: list[tuple[str, Any]] = []
 
             def capture(_connection, _cursor, statement, parameters, _context, _many):
@@ -1270,13 +1270,13 @@ class TestPGVectorPartialIndexRouting:
     @pytest.mark.parametrize("domain", ["Condition", "Drug", "Device"])
     def test_a_single_domain_uses_that_domains_partial_index(self, routing, domain):
         choose, table = routing()
-        assert choose(EmbeddingConceptFilter(domains=(domain,))) == IndexNames.partial(
+        assert choose(ConceptFilter(domains=(domain,))) == IndexNames.partial(
             table, domain
         )
 
     def test_several_domains_use_the_global_index(self, routing):
         choose, table = routing()
-        assert choose(EmbeddingConceptFilter(domains=("Drug", "Device"))) == IndexNames.hnsw(
+        assert choose(ConceptFilter(domains=("Drug", "Device"))) == IndexNames.hnsw(
             table, MetricType.COSINE
         )
 
@@ -1286,19 +1286,19 @@ class TestPGVectorPartialIndexRouting:
 
     def test_valid_only_partials_serve_a_single_domain_that_requires_active(self, routing):
         choose, table = routing(valid_only=True)
-        concept_filter = EmbeddingConceptFilter(domains=("Drug",), require_active=True)
+        concept_filter = ConceptFilter(domains=("Drug",), require_active=True)
 
         assert choose(concept_filter) == IndexNames.partial(table, "Drug")
 
     def test_valid_only_partials_are_skipped_when_invalid_concepts_are_allowed(self, routing):
         choose, table = routing(valid_only=True)
 
-        assert choose(EmbeddingConceptFilter(domains=("Drug",))) == IndexNames.hnsw(
+        assert choose(ConceptFilter(domains=("Drug",))) == IndexNames.hnsw(
             table, MetricType.COSINE
         )
 
     def test_domain_only_partials_serve_a_query_that_requires_active(self, routing):
         choose, table = routing()
-        concept_filter = EmbeddingConceptFilter(domains=("Drug",), require_active=True)
+        concept_filter = ConceptFilter(domains=("Drug",), require_active=True)
 
         assert choose(concept_filter) == IndexNames.partial(table, "Drug")

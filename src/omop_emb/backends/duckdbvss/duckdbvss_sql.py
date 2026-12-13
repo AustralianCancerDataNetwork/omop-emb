@@ -50,6 +50,8 @@ except ImportError as _e:
         "duckdb-sqlalchemy is not installed. Install it with: pip install omop-emb[duckdbvss]"
     ) from _e
 
+from omop_alchemy.cdm.query import ConceptFilter
+
 from omop_emb.backends.base_backend import ConceptEmbeddingRecord
 from omop_emb.backends.db_utils import apply_concept_filter_where, table_for
 from omop_emb.backends.embedding_table import (
@@ -62,7 +64,7 @@ from omop_emb.backends.index_config import HNSWIndexConfig
 from omop_emb.backends.index_naming import IndexNames
 from omop_emb.config import MetricType, SearchMode
 from omop_emb.model_registry import EmbeddingModelRecord
-from omop_emb.utils.embedding_utils import EmbeddingArray, EmbeddingConceptFilter
+from omop_emb.utils.embedding_utils import EmbeddingArray
 
 logger = logging.getLogger(__name__)
 
@@ -274,7 +276,7 @@ def _build_knn_stmt(
     metric_type: MetricType,
     k: int,
     dimensions: int,
-    concept_filter: EmbeddingConceptFilter | None = None,
+    concept_filter: ConceptFilter | None = None,
     *,
     has_approximate_index: bool = False,
     search_mode: SearchMode = SearchMode.APPROXIMATE,
@@ -293,7 +295,7 @@ def _build_knn_stmt(
         The number of nearest neighbors to return.
     dimensions : int
         The dimensionality of the embedding vectors.
-    concept_filter : EmbeddingConceptFilter | None, optional
+    concept_filter : ConceptFilter | None, optional
         If provided, only return neighbors whose concept IDs satisfy this filter.
     has_approximate_index : bool, optional
         Whether the embedding table has an approximate index to use or bypass.
@@ -335,7 +337,7 @@ def query_knn_batch(
     metric_type: MetricType,
     k: int,
     dimensions: int,
-    concept_filter: EmbeddingConceptFilter | None = None,
+    concept_filter: ConceptFilter | None = None,
     *,
     has_approximate_index: bool = False,
     search_mode: SearchMode = SearchMode.APPROXIMATE,
@@ -368,7 +370,7 @@ def query_knn_batch(
 def query_concept_ids_matching_filter(
     session: Session,
     embedding_table: type[DuckDBVSSEmbeddingTable],
-    concept_filter: EmbeddingConceptFilter,
+    concept_filter: ConceptFilter,
 ) -> set[int]:
     """Return every ``concept_id`` satisfying *concept_filter*."""
     stmt = select(embedding_table.concept_id)
@@ -382,7 +384,7 @@ def query_concept_ids_matching_filter(
 def query_concept_filter_metadata(
     session: Session,
     embedding_table: type[DuckDBVSSEmbeddingTable],
-    concept_filter: EmbeddingConceptFilter,
+    concept_filter: ConceptFilter,
 ) -> Sequence[Row]:
     """Return filter metadata columns (raw rows) for every concept ID
     satisfying concept_filter."""

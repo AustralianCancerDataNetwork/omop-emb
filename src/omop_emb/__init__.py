@@ -40,7 +40,6 @@ from omop_emb.population import (
     plan_population,
 )
 from omop_emb.utils.embedding_utils import (
-    EmbeddingConceptFilter,
     NearestConceptMatch,
 )
 
@@ -48,7 +47,6 @@ __all__ = [
     "BackendType",
     "ConceptEmbeddingRecord",
     "EmbeddingBackend",
-    "EmbeddingConceptFilter",
     "EmbeddingModelRecord",
     "EmbeddingPopulationPlan",
     "EmbeddingReaderInterface",

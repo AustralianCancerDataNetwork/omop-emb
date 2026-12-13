@@ -448,7 +448,7 @@ def prune_embeddings(
         bool,
         typer.Option(
             "--standard-only",
-            help="Keep only OMOP standard concepts (standard_concept in 'S' or 'C').",
+            help="Keep only OMOP standard concepts (standard_concept 'S').",
             rich_help_panel="Scope",
         ),
     ] = False,

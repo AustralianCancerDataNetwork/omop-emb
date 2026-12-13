@@ -13,6 +13,8 @@ from sqlalchemy.schema import CreateIndex
 
 pytest.importorskip("pgvector", reason="omop-emb[pgvector] not installed: skipping pgvector tests")
 
+from omop_alchemy.cdm.query import ConceptFilter
+
 from omop_emb.backends.db_utils import apply_concept_filter_where, table_for
 from omop_emb.backends.index_config import FlatIndexConfig, HNSWIndexConfig
 from omop_emb.backends.index_naming import IndexNames
@@ -30,7 +32,6 @@ from omop_emb.model_registry import EmbeddingModelRecord, RegistryManager
 from omop_emb.model_registry.model_registry_manager import (
     STORAGE_IDENTIFIER_READABLE_PREFIX_LENGTH,
 )
-from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
 
 pytestmark = pytest.mark.unit
 
@@ -242,7 +243,7 @@ class TestSingleDomainFilter:
         stmt = apply_concept_filter_where(
             sa.select(table.concept_id),
             sa.inspect(table).columns,
-            EmbeddingConceptFilter(domains=domains),
+            ConceptFilter(domains=domains),
             dialect=Dialect.POSTGRESQL,
             inline_single_domain=inline,
         )

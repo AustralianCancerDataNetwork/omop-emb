@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from oa_configurator import Dialect
+from omop_alchemy.cdm.query import ConceptFilter
 from sqlalchemy import (
     Column,
     ColumnElement,
@@ -14,13 +15,12 @@ from sqlalchemy import (
     any_,
     bindparam,
     func,
+    or_,
     select,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.sql.base import ColumnCollection
-
-from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
 
 
 def table_for(model: type[DeclarativeBase]) -> Table:
@@ -84,7 +84,7 @@ def in_values(column: Column[Any], values: Sequence[Any], *, dialect: str) -> Co
 def apply_concept_filter_where(
     stmt: Select,
     columns: ColumnCollection[str, Column[Any]],
-    concept_filter: EmbeddingConceptFilter,
+    concept_filter: ConceptFilter,
     *,
     dialect: str,
     inline_single_domain: bool = False,
@@ -97,7 +97,7 @@ def apply_concept_filter_where(
     columns : ColumnCollection[str, Column[Any]]
         ``embedding_table.c`` (Core) or ``sa.inspect(embedding_table).columns``
         (ORM). Both expose the TEmbeddingTable columns as real ``Column`` objects.
-    concept_filter : EmbeddingConceptFilter
+    concept_filter : ConceptFilter
     dialect : str
         ``'postgresql'``, ``'sqlite'``, or ``'duckdb'``.
     inline_single_domain : bool, optional
@@ -128,7 +128,11 @@ def apply_concept_filter_where(
             in_values(columns.vocabulary_id, concept_filter.vocabularies, dialect=dialect)
         )
     if concept_filter.require_standard:
-        stmt = stmt.where(columns.is_standard == True)
+        stmt = stmt.where(
+            or_(columns.is_standard == True, columns.is_classification == True)
+            if concept_filter.include_classification
+            else columns.is_standard == True
+        )
     if concept_filter.require_active:
         stmt = stmt.where(columns.is_valid == True)
     return stmt

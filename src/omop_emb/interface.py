@@ -35,7 +35,7 @@ from typing import (
 import numpy as np
 from numpy import ndarray
 from oa_configurator import ResolvedModel
-from omop_alchemy.cdm.query import ConceptFilter as CDMConceptFilter
+from omop_alchemy.cdm.query import ConceptFilter
 from omop_llm import EmbeddingRole, ModelBackend, build_model_backend_from_resolved
 from omop_llm.providers import canonical_model_name as resolve_canonical_model_name
 from sqlalchemy import Row
@@ -57,7 +57,6 @@ from omop_emb.utils.cdm import (
 )
 from omop_emb.utils.embedding_utils import (
     EmbeddingArray,
-    EmbeddingConceptFilter,
     NearestConceptMatch,
     as_embedding_array,
 )
@@ -273,7 +272,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         self,
         query_embedding: EmbeddingArray,
         *,
-        concept_filter: EmbeddingConceptFilter | None = None,
+        concept_filter: ConceptFilter | None = None,
         k: int | None = None,
         faiss_index_config: IndexConfig | None = None,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
@@ -284,7 +283,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         ----------
         query_embedding : ndarray
             Shape ``(Q, D)``, Q query vectors of dimension D.  D must match the embedding dimension for the registered model.
-        concept_filter : EmbeddingConceptFilter, optional
+        concept_filter : ConceptFilter, optional
             Restricts which concepts can appear in the results.
         k : int, optional
             Number of nearest neighbors (defaults to interface-level *k*).
@@ -355,7 +354,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         query_texts: str | tuple[str, ...] | list[str],
         model_backend: ModelBackend | None = None,
         *,
-        concept_filter: EmbeddingConceptFilter | None = None,
+        concept_filter: ConceptFilter | None = None,
         batch_size: int | None = None,
         k: int | None = None,
         faiss_index_config: IndexConfig | None = None,
@@ -396,7 +395,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         concept_ids: int | Sequence[int],
         k: int | None = None,
         *,
-        concept_filter: EmbeddingConceptFilter | None = None,
+        concept_filter: ConceptFilter | None = None,
         faiss_index_config: IndexConfig | None = None,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
@@ -417,7 +416,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         k : int, optional
             Number of nearest neighbours to return per query concept (defaults
             to interface-level *k*).
-        concept_filter : EmbeddingConceptFilter, optional
+        concept_filter : ConceptFilter, optional
             Restricts which concepts can appear in the results.
         faiss_index_config : IndexConfig, optional
             Required only if a FAISS cache is configured on this interface.
@@ -533,7 +532,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
     def get_concepts_without_embedding(
         self,
         *,
-        concept_filter: CDMConceptFilter | None = None,
+        concept_filter: ConceptFilter | None = None,
     ) -> Mapping[int, Row]:
         """Return CDM rows for concepts lacking embeddings, keyed by concept_id.
 
@@ -549,7 +548,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
 
         stored_filter = None
         if concept_filter is not None and concept_filter.concept_ids is not None:
-            stored_filter = EmbeddingConceptFilter(concept_ids=tuple(all_concepts))
+            stored_filter = ConceptFilter(concept_ids=tuple(all_concepts))
         embedded_ids = self._backend.get_stored_concept_ids(
             model_name=self.canonical_model_name, concept_filter=stored_filter
         )
@@ -558,12 +557,12 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
     def count_concepts_without_embedding(
         self,
         *,
-        concept_filter: CDMConceptFilter | None = None,
+        concept_filter: ConceptFilter | None = None,
     ) -> int:
         """Return how many CDM concepts match *concept_filter* but lack an embedding."""
         stored_filter = None
         if concept_filter is not None and concept_filter.concept_ids is not None:
-            stored_filter = EmbeddingConceptFilter(concept_ids=concept_filter.concept_ids)
+            stored_filter = ConceptFilter(concept_ids=concept_filter.concept_ids)
         embedded_ids = self._backend.get_stored_concept_ids(
             model_name=self.canonical_model_name, concept_filter=stored_filter
         )
@@ -573,7 +572,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         self,
         *,
         batch_size: int,
-        concept_filter: CDMConceptFilter | None = None,
+        concept_filter: ConceptFilter | None = None,
         limit: int | None = None,
     ) -> Iterable[Mapping[int, Row]]:
         """Yield ``{concept_id: Row}`` batches for concepts lacking embeddings.
@@ -605,7 +604,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
     def count_concepts_requiring_embedding(
         self,
         *,
-        concept_filter: CDMConceptFilter | None = None,
+        concept_filter: ConceptFilter | None = None,
         batch_size: int = 10_000,
     ) -> int:
         """Count missing concepts and concepts with changed filter metadata."""
@@ -622,7 +621,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         self,
         *,
         batch_size: int,
-        concept_filter: CDMConceptFilter | None = None,
+        concept_filter: ConceptFilter | None = None,
         limit: int | None = None,
     ) -> Iterable[Mapping[int, Row]]:
         """Yield concepts whose embedding is missing or has stale metadata.
@@ -700,7 +699,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
             return raw
 
         unique_ids = {r.concept_id for results in raw for r in results}
-        concept_filter = CDMConceptFilter(concept_ids=tuple(unique_ids))
+        concept_filter = ConceptFilter(concept_ids=tuple(unique_ids))
         rows = fetch_cdm_concepts_for_filter(
             concept_filter=concept_filter, cdm_session_factory=self._cdm_session_factory
         )
@@ -1039,7 +1038,7 @@ class EmbeddingWriterInterface(EmbeddingReaderInterface[EmbeddingBackend]):
         query_texts: str | tuple[str, ...] | list[str],
         model_backend: ModelBackend | None = None,
         *,
-        concept_filter: EmbeddingConceptFilter | None = None,
+        concept_filter: ConceptFilter | None = None,
         batch_size: int | None = None,
         k: int | None = None,
         faiss_index_config: IndexConfig | None = None,

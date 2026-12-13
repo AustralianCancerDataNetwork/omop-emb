@@ -3,7 +3,8 @@
 The embedding table carries filter columns alongside the vector:
   - ``domain_id``     TEXT    (OMOP domain)
   - ``vocabulary_id`` TEXT    (OMOP vocabulary)
-  - ``is_standard``   BOOLEAN (standard_concept in ('S','C') → True)
+  - ``is_standard``   BOOLEAN (standard_concept is 'S')
+  - ``is_classification`` BOOLEAN (standard_concept is 'C')
 
 These are populated at upsert time by the caller and enable efficient
 pre-filtering during KNN without re-querying the OMOP CDM.
@@ -25,6 +26,7 @@ from oa_configurator import (
     physical_schema_of,
     qualified,
 )
+from omop_alchemy.cdm.query import ConceptFilter
 from sqlalchemy import (
     CursorResult,
     Engine,
@@ -63,7 +65,6 @@ from omop_emb.config import (
     VectorPrecision,
 )
 from omop_emb.model_registry import EmbeddingModelRecord
-from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
 
 logger = logging.getLogger(__name__)
 
@@ -383,7 +384,7 @@ def query_nearest_concept_ids(
     query_embedding: ndarray,
     metric_type: MetricType,
     k: int,
-    concept_filter: EmbeddingConceptFilter | None = None,
+    concept_filter: ConceptFilter | None = None,
     over_half_cast: bool = False,
     inline_single_domain: bool = False,
     *,
@@ -410,7 +411,7 @@ def query_nearest_concept_ids(
     metric_type : MetricType
     k : int
         Maximum number of results.
-    concept_filter : EmbeddingConceptFilter, optional
+    concept_filter : ConceptFilter, optional
     over_half_cast : bool, optional
         True if the column is stored as float32 but the index is float16.
         Required to cast the query embedding to the index precision, so the
@@ -478,7 +479,7 @@ def installed_pgvector_version(session: Session) -> tuple[int, ...]:
 def query_concept_ids_matching_filter(
     session: Session,
     embedding_table: type[PGEmbeddingTable],
-    concept_filter: EmbeddingConceptFilter,
+    concept_filter: ConceptFilter,
 ) -> set[int]:
     """Return every ``concept_id`` satisfying *concept_filter*."""
     stmt = select(embedding_table.concept_id)
@@ -492,7 +493,7 @@ def query_concept_ids_matching_filter(
 def query_concept_filter_metadata(
     session: Session,
     embedding_table: type[PGEmbeddingTable],
-    concept_filter: EmbeddingConceptFilter,
+    concept_filter: ConceptFilter,
 ) -> Sequence[Row]:
     """Return filter metadata columns (raw rows) for every concept ID
     satisfying concept_filter.

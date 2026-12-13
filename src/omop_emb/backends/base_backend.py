@@ -21,6 +21,7 @@ from oa_configurator import (
     physical_schema_of,
     qualified,
 )
+from omop_alchemy.cdm.query import ConceptFilter
 from sqlalchemy import Engine, inspect, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
@@ -46,7 +47,6 @@ from omop_emb.model_registry import (
 from omop_emb.utils.cdm import streamed
 from omop_emb.utils.embedding_utils import (
     EmbeddingArray,
-    EmbeddingConceptFilter,
     NearestConceptMatch,
     as_embedding_array,
 )
@@ -142,7 +142,7 @@ class EmbeddingStoreReader(Protocol):
     def has_any_embeddings(self, *, model_name: str) -> bool: ...
 
     def get_stored_concept_ids(
-        self, *, model_name: str, concept_filter: EmbeddingConceptFilter | None = None
+        self, *, model_name: str, concept_filter: ConceptFilter | None = None
     ) -> set[int]: ...
 
     def get_embeddings_by_concept_ids(
@@ -163,7 +163,7 @@ class EmbeddingStoreReader(Protocol):
         model_name: str,
         metric_type: MetricType,
         query_embeddings: EmbeddingArray,
-        concept_filter: EmbeddingConceptFilter | None = None,
+        concept_filter: ConceptFilter | None = None,
         k: int = ...,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]: ...
@@ -1080,7 +1080,7 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
         model_name: str,
         metric_type: MetricType,
         query_embeddings: EmbeddingArray,
-        concept_filter: EmbeddingConceptFilter | None = None,
+        concept_filter: ConceptFilter | None = None,
         k: int = DEFAULT_K_NEAREST,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
@@ -1096,7 +1096,7 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
         query_embeddings : EmbeddingArray
             Array of shape ``(Q, D)`` where ``Q`` is the number of queries and
             ``D`` is the registered dimensionality. Converted to float32.
-        concept_filter : EmbeddingConceptFilter, optional
+        concept_filter : ConceptFilter, optional
             Constraints on eligible concepts, including domain, vocabulary,
             status and allowed concept IDs.
         k : int
@@ -1150,7 +1150,7 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
         model_record: EmbeddingModelRecord,
         metric_type: MetricType,
         query_embeddings: EmbeddingArray,
-        concept_filter: EmbeddingConceptFilter | None = None,
+        concept_filter: ConceptFilter | None = None,
         k: int = DEFAULT_K_NEAREST,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]: ...
@@ -1184,7 +1184,7 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
         self,
         *,
         model_name: str,
-        concept_filter: EmbeddingConceptFilter | None = None,
+        concept_filter: ConceptFilter | None = None,
     ) -> set[int]:
         """Return the stored concept IDs satisfying concept_filter, or all of them without one.
 
@@ -1192,7 +1192,7 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
         ----------
         model_name : str
             Canonical model name including tag.
-        concept_filter : EmbeddingConceptFilter, optional
+        concept_filter : ConceptFilter, optional
             Filter constraints to evaluate.
 
         Returns
@@ -1217,7 +1217,7 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
         self,
         *,
         model_record: EmbeddingModelRecord,
-        concept_filter: EmbeddingConceptFilter,
+        concept_filter: ConceptFilter,
     ) -> set[int]: ...
 
     def get_concept_filter_metadata(

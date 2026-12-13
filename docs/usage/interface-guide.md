@@ -147,7 +147,7 @@ reader = EmbeddingReaderInterface(
 ```python
 import numpy as np
 from omop_emb import SearchMode
-from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
+from omop_alchemy.cdm.query import ConceptFilter
 
 query_vec = np.array([[...]], dtype=np.float32)  # shape (Q, D)
 
@@ -155,7 +155,7 @@ results = reader.get_nearest_concepts(
     query_embedding=query_vec,
     k=10,
     search_mode=SearchMode.EXHAUSTIVE,
-    concept_filter=EmbeddingConceptFilter(
+    concept_filter=ConceptFilter(
         require_standard=True,
         domains=("Condition", "Drug"),
         require_active=True,
@@ -180,7 +180,7 @@ result row.
 results = reader.get_similar_concepts(
     concept_ids=(201826, 320128),
     k=5,
-    concept_filter=EmbeddingConceptFilter(require_standard=True),
+    concept_filter=ConceptFilter(require_standard=True),
 )
 # results: tuple[tuple[NearestConceptMatch, ...], ...], one row per concept_id, same order
 ```
@@ -239,42 +239,24 @@ reader = EmbeddingReaderInterface(
 
 ---
 
-## EmbeddingConceptFilter
+## ConceptFilter
 
-`EmbeddingConceptFilter` limits which concepts can appear in the results. An exhaustive search evaluates every eligible concept, while a pgvector HNSW search applies the filter to the candidates retrieved from the index. To limit the number of results returned, pass `k` to `get_nearest_concepts` or `get_similar_concepts`.
+`ConceptFilter` (`omop_alchemy.cdm.query.ConceptFilter`) limits which concepts can appear in the results and selects concepts in CDM queries such as `count_concepts_without_embedding`. An exhaustive search evaluates every eligible concept, while a pgvector HNSW search applies the filter to the candidates retrieved from the index. To limit the number of results returned, pass `k` to `get_nearest_concepts` or `get_similar_concepts`.
 
 ```python
-from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
+from omop_alchemy.cdm.query import ConceptFilter
 
-concept_filter = EmbeddingConceptFilter(
+concept_filter = ConceptFilter(
     domains=("Condition", "Observation"),  # restrict to specific OMOP domains
     vocabularies=("SNOMED", "ICD10CM"),  # restrict to specific vocabularies
     concept_ids=(313217, 4329847),  # restrict to specific concept IDs
-    require_standard=True,  # standard_concept = 'S' or 'C'
+    require_standard=True,  # standard_concept = 'S'
+    include_classification=True,  # with require_standard, also admit standard_concept = 'C'
     require_active=True,  # invalid_reason NOT IN ('D', 'U')
 )
 ```
 
-All fields are optional and combinable. `require_standard` and `require_active` are stored as columns in the embedding table and are resolved entirely inside the primary backend, with no CDM round-trip at query time.
-
-## CDMConceptFilter
-
-`CDMConceptFilter` (`omop_alchemy.cdm.query.ConceptFilter`) is the filter type for CDM-only queries. Importing it from `omop_emb.utils.embedding_utils` is deprecated and will be removed in 4.0. Difference to `EmbeddingConceptFilter`: it carries `limit`, which caps the number of CDM rows returned.
-
-```python
-from omop_alchemy.cdm.query import ConceptFilter as CDMConceptFilter
-
-concept_filter = CDMConceptFilter(
-    domains=("Condition", "Observation"),
-    vocabularies=("SNOMED", "ICD10CM"),
-    require_standard=True,
-    limit=1000,  # cap on CDM rows returned
-)
-
-n_missing = writer.count_concepts_without_embedding(
-    concept_filter=concept_filter,
-)
-```
+All fields are optional and combinable. `require_standard`, `include_classification` and `require_active` are stored as columns in the embedding table and are resolved entirely inside the primary backend, with no CDM round-trip at query time. `include_classification` has no effect without `require_standard`.
 
 ---
 

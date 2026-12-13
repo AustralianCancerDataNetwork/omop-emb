@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 import logging
-import warnings
 from dataclasses import asdict, dataclass
 from typing import overload
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-from omop_alchemy.cdm.query import ConceptFilter
 from sqlalchemy import func
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -16,30 +14,6 @@ from omop_emb.config import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def __getattr__(name: str) -> object:
-    """Resolve the deprecated ``CDMConceptFilter`` alias, removed in 4.0.
-
-    Parameters
-    ----------
-    name : str
-        Attribute requested from the module.
-
-    Returns
-    -------
-    object
-        ``omop_alchemy.cdm.query.ConceptFilter`` for ``CDMConceptFilter``.
-    """
-    if name == "CDMConceptFilter":
-        warnings.warn(
-            "omop_emb.utils.embedding_utils.CDMConceptFilter is deprecated and will be "
-            "removed in 4.0. Import omop_alchemy.cdm.query.ConceptFilter instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return ConceptFilter
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 EmbeddingArray = NDArray[np.float32]
@@ -82,56 +56,6 @@ def as_embedding_array(embeddings: ArrayLike, dimensions: int | None = None) -> 
 
 
 @dataclass(frozen=True)
-class EmbeddingConceptFilter:
-    """Search constraints applied during KNN retrieval.
-
-    All fields are optional. Unset fields impose no constraint.
-    To limit the number of KNN results returned, pass `k` to
-    `get_nearest_concepts`/`get_similar_concepts`.
-
-    Notes
-    -----
-    Mirrors OMOP grounding needs without importing ``omop_graph`` or its
-    search-constraint types into ``omop_emb``. Field shape duplicates
-    ``omop_graph.graph.constraints.SearchConstraintConcept`` for the same
-    reason; tracked at
-    https://github.com/AustralianCancerDataNetwork/OMOP_Alchemy/issues/11,
-    remove the duplication once that's resolved.
-
-    Attributes
-    ----------
-    concept_ids : tuple[int, ...], optional
-        Restrict results to this set of concept IDs.
-    domains : tuple[str, ...], optional
-        Restrict results to concepts in these OMOP domains.
-    vocabularies : tuple[str, ...], optional
-        Restrict results to concepts from these vocabularies.
-    require_standard : bool
-        When ``True``, only concepts satisfying omop-alchemy's canonical
-        ``Concept.is_standard`` rule are returned. Default ``False``.
-    require_active : bool
-        When ``True``, only concepts satisfying omop-alchemy's canonical
-        ``Concept.is_valid`` rule are returned. Default ``False``.
-    """
-
-    concept_ids: tuple[int, ...] | None = None
-    domains: tuple[str, ...] | None = None
-    vocabularies: tuple[str, ...] | None = None
-    require_standard: bool = False
-    require_active: bool = False
-
-    def is_empty(self) -> bool:
-        """Return ``True`` if no constraints are set."""
-        return (
-            self.concept_ids is None
-            and self.domains is None
-            and self.vocabularies is None
-            and not self.require_standard
-            and not self.require_active
-        )
-
-
-@dataclass(frozen=True)
 class NearestConceptMatch:
     """Single nearest-neighbour result as returned to callers.
 
@@ -158,7 +82,7 @@ class NearestConceptMatch:
         Source vocabulary (e.g. ``'SNOMED'``, ``'RxNorm'``), taken from the
         embedding table. ``None`` only if the backend could not resolve it.
     is_standard : bool, optional
-        ``True`` if ``standard_concept`` is ``'S'`` or ``'C'``, taken from
+        ``True`` if ``standard_concept`` is ``'S'``, taken from
         the embedding table. ``None`` only if the backend could not resolve
         it.
     is_active : bool, optional

@@ -24,6 +24,8 @@ except ImportError as _e:
         "pgvector is not installed. Install it with: pip install omop-emb[pgvector]"
     ) from _e
 
+from omop_alchemy.cdm.query import ConceptFilter
+
 from omop_emb.backends.base_backend import (
     CompactionResult,
     ConceptEmbeddingRecord,
@@ -70,7 +72,6 @@ from omop_emb.config import (
 from omop_emb.model_registry import EmbeddingModelRecord
 from omop_emb.utils.embedding_utils import (
     EmbeddingArray,
-    EmbeddingConceptFilter,
     NearestConceptMatch,
     get_similarity_from_distance,
 )
@@ -461,7 +462,7 @@ class PGVectorEmbeddingBackend(EmbeddingBackend[type[PGEmbeddingTable]]):
         model_record: EmbeddingModelRecord,
         metric_type: MetricType,
         query_embeddings: EmbeddingArray,
-        concept_filter: EmbeddingConceptFilter | None = None,
+        concept_filter: ConceptFilter | None = None,
         k: int = EmbeddingBackend.DEFAULT_K_NEAREST,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
@@ -554,7 +555,7 @@ class PGVectorEmbeddingBackend(EmbeddingBackend[type[PGEmbeddingTable]]):
         if not concept_ids:
             return {}
         table = self._storage_table(model_record)
-        concept_filter = EmbeddingConceptFilter(concept_ids=tuple(concept_ids))
+        concept_filter = ConceptFilter(concept_ids=tuple(concept_ids))
         with self.emb_session_factory() as session:
             rows = query_concept_filter_metadata(
                 session=session,
@@ -577,7 +578,7 @@ class PGVectorEmbeddingBackend(EmbeddingBackend[type[PGEmbeddingTable]]):
         self,
         *,
         model_record: EmbeddingModelRecord,
-        concept_filter: EmbeddingConceptFilter,
+        concept_filter: ConceptFilter,
     ) -> set[int]:
         table = self._storage_table(model_record)
         with self.emb_session_factory() as session:

@@ -449,6 +449,30 @@ class SharedBackendTests:
         )
         assert {r.concept_id for r in results[0]} == {HYPERTENSION_ID, CLASSIFICATION_ID, ASPIRIN_ID}
 
+    def test_knn_distinct_keeps_one_match_per_identical_vector(self, backend: EmbeddingBackend):
+        upsert_all(backend)
+        twin_of_standard = replace(CONCEPT_RECORDS[0], concept_id=6, is_standard=False)
+        standard_twin_of_non_standard = replace(CONCEPT_RECORDS[3], concept_id=5, is_standard=True)
+        backend.upsert_embeddings(
+            model_name=MODEL_NAME,
+            records=[twin_of_standard, standard_twin_of_non_standard],
+            embeddings=CONCEPT_EMBEDDINGS[[0, 3]],
+        )
+
+        def nearest(*, distinct: bool, k: int = 10) -> list[int]:
+            (row,) = backend.get_nearest_concepts(
+                model_name=MODEL_NAME,
+                metric_type=MetricType.COSINE,
+                query_embeddings=QUERY_EMBEDDING,
+                k=k,
+                distinct=distinct,
+            )
+            return [match.concept_id for match in row]
+
+        assert nearest(distinct=False) == [DIABETES_ID, HYPERTENSION_ID, 6, ASPIRIN_ID, 4, 5]
+        assert nearest(distinct=True) == [DIABETES_ID, HYPERTENSION_ID, ASPIRIN_ID, 5]
+        assert nearest(distinct=True, k=3) == [DIABETES_ID, HYPERTENSION_ID, ASPIRIN_ID]
+
     def test_knn_include_classification_needs_require_standard(self, backend: EmbeddingBackend):
         upsert_all(backend)
         results = backend.get_nearest_concepts(

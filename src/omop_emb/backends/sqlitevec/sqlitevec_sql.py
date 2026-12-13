@@ -361,6 +361,7 @@ def _build_knn_stmt(
             table.c.vocabulary_id,
             table.c.is_standard,
             table.c.is_valid,
+            table.c.is_classification,
         )
         .where(
             table.c[EMBEDDING_COLUMN_NAME].op("MATCH")(
@@ -401,8 +402,8 @@ def query_knn_batch(
     -------
     list[Sequence[Row]]
         One row sequence per row of *query_embeddings*. Each row contains ``concept_id``,
-        ``distance``, ``domain_id``, ``vocabulary_id``, ``is_standard``, and
-        ``is_valid``, ordered by distance ascending.
+        ``distance``, ``domain_id``, ``vocabulary_id``, ``is_standard``,
+        ``is_valid`` and ``is_classification``, ordered by distance ascending.
 
     Raises
     ------

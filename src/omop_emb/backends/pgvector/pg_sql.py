@@ -428,7 +428,8 @@ def query_nearest_concept_ids(
     -------
     Sequence[Row]
         At most ``k`` rows with columns ``concept_id``, ``domain_id``,
-        ``vocabulary_id``, ``is_standard``, ``is_valid`` and ``distance``.
+        ``vocabulary_id``, ``is_standard``, ``is_valid``, ``is_classification`` and
+        ``distance``.
         An iterative index scan with relaxed ordering can return rows out
         of distance order.
     """
@@ -442,6 +443,7 @@ def query_nearest_concept_ids(
         embedding_table.vocabulary_id,
         embedding_table.is_standard,
         embedding_table.is_valid,
+        embedding_table.is_classification,
         distance.label("distance"),
     )
 

@@ -170,6 +170,8 @@ Pass `SearchMode.APPROXIMATE` (the default) to allow an approximate index to sel
 
 Results are ordered by decreasing similarity, with lower concept IDs first when scores tie. Exhaustive queries in pgvector and DuckDB return the lowest concept IDs when a tie crosses the cutoff. Approximate queries are reproducible for a given index state. Their index chooses which tied concepts reach the cutoff. SQLite's vec0 and FAISS also choose which tied concepts reach the cutoff on their FLAT paths.
 
+Concepts with the same name can fill several of the `k` results. Pass `distinct=True` to `get_nearest_concepts` or `get_nearest_concepts_from_query_texts` to keep one match per name. **This relies on `concept_name` being the only embedded text: same-name concepts then have identical vectors and exactly equal similarities**. The kept match is a standard or classification concept, then the lowest concept ID. Collapsing is off by default because a non-standard concept sharing a name with a standard one is sometimes the one wanted.
+
 ### Query similar concepts
 
 Find neighbours of concepts that are already embedded, without fetching and

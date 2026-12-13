@@ -714,6 +714,16 @@ def search(
             rich_help_panel="Search Options",
         ),
     ] = None,
+    distinct: Annotated[
+        bool,
+        typer.Option(
+            "--distinct",
+            help="Keep one concept per concept name, so same-name concepts do not fill several of the --k "
+            "results. Names are recognised by equal similarity, which assumes only concept_name is embedded. "
+            "Prefers standard or classification concepts, then the lowest concept ID.",
+            rich_help_panel="Search Options",
+        ),
+    ] = False,
 ):
 
     cfg = get_config()
@@ -745,6 +755,7 @@ def search(
             standard_only=standard_only,
             domains=domains,
             vocabularies=vocabularies,
+            distinct=distinct,
         )
 
 
@@ -761,6 +772,7 @@ def _search(
     standard_only: bool,
     domains: list[str] | None,
     vocabularies: list[str] | None,
+    distinct: bool,
 ) -> None:
     """Print the nearest concepts for each query, batch by batch."""
 
@@ -786,6 +798,7 @@ def _search(
             model_backend=model_backend,
             concept_filter=concept_filter,
             k=k,
+            distinct=distinct,
         )
         for query_id, (query_text, matches_per_query) in enumerate(
             zip(batched_queries, batched_matches)

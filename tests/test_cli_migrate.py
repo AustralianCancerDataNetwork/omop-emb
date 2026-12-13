@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import pytest
+import sqlalchemy as sa
 from oa_configurator.migrations import head_revision, history
 from typer.testing import CliRunner
 
 from omop_emb import migrate
 from omop_emb.backends import open_vector_store_reader, open_vector_store_writer
 from omop_emb.cli import cli_migrate
+from omop_emb.utils.errors import LegacyRegistryError
 
 from .conftest import MODEL_NAME
 
@@ -123,3 +125,25 @@ def test_faiss_cache_without_legacy_files(tmp_path) -> None:
 
     assert result.exit_code == 0
     assert "No legacy" in result.output
+
+
+@pytest.mark.parametrize("command", ["status", "upgrade"])
+def test_a_registry_without_per_store_scoping_names_the_script_that_upgrades_it(
+    command, tmp_path, resolved_store, use_store
+) -> None:
+    use_store(resolved_store)
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'store.db'}")
+    with engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                "CREATE TABLE model_registry (model_name VARCHAR PRIMARY KEY, "
+                "storage_identifier VARCHAR NOT NULL, dimensions INTEGER NOT NULL)"
+            )
+        )
+    engine.dispose()
+
+    result = _run(command)
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, LegacyRegistryError)
+    assert "to_v2.py" in str(result.exception)

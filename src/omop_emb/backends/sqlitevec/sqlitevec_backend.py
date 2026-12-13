@@ -22,6 +22,8 @@ except ImportError as _e:
         "sqlite-vec is not installed. Install it with: pip install sqlite-vec"
     ) from _e
 
+from omop_alchemy.cdm.query import ConceptFilter
+
 from omop_emb.backends.base_backend import (
     CompactionResult,
     ConceptEmbeddingRecord,
@@ -54,7 +56,6 @@ from omop_emb.config import BackendType, IndexType, MetricType, SearchMode
 from omop_emb.model_registry import EmbeddingModelRecord
 from omop_emb.utils.embedding_utils import (
     EmbeddingArray,
-    EmbeddingConceptFilter,
     NearestConceptMatch,
     get_similarity_from_distance,
 )
@@ -297,7 +298,7 @@ class SQLiteVecEmbeddingBackend(EmbeddingBackend[Table]):
         model_record: EmbeddingModelRecord,
         metric_type: MetricType,
         query_embeddings: EmbeddingArray,
-        concept_filter: EmbeddingConceptFilter | None = None,
+        concept_filter: ConceptFilter | None = None,
         k: int = EmbeddingBackend.DEFAULT_K_NEAREST,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
@@ -368,7 +369,7 @@ class SQLiteVecEmbeddingBackend(EmbeddingBackend[Table]):
         self,
         *,
         model_record: EmbeddingModelRecord,
-        concept_filter: EmbeddingConceptFilter,
+        concept_filter: ConceptFilter,
     ) -> set[int]:
         table = self._storage_table(model_record)
         with self.emb_session_factory() as session:

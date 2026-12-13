@@ -12,11 +12,11 @@ from typing import Any
 
 import numpy as np
 import pytest
+from omop_alchemy.cdm.query import ConceptFilter
 
 from omop_emb.backends.base_backend import EmbeddingBackend
 from omop_emb.backends.index_config import FlatIndexConfig, HNSWIndexConfig
 from omop_emb.config import MetricType, VectorPrecision
-from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
 from omop_emb.utils.errors import ModelRegistrationConflictError
 
 from .conftest import (
@@ -382,7 +382,7 @@ class SharedBackendTests:
             model_name=MODEL_NAME,
             metric_type=MetricType.COSINE,
             query_embeddings=QUERY_EMBEDDING,
-            concept_filter=EmbeddingConceptFilter(domains=("Drug",)),
+            concept_filter=ConceptFilter(domains=("Drug",)),
         )
         returned_ids = {r.concept_id for r in results[0]}
         assert ASPIRIN_ID in returned_ids
@@ -395,7 +395,7 @@ class SharedBackendTests:
             model_name=MODEL_NAME,
             metric_type=MetricType.COSINE,
             query_embeddings=QUERY_EMBEDDING,
-            concept_filter=EmbeddingConceptFilter(vocabularies=("SNOMED",)),
+            concept_filter=ConceptFilter(vocabularies=("SNOMED",)),
         )
         returned_ids = {r.concept_id for r in results[0]}
         assert HYPERTENSION_ID in returned_ids
@@ -408,7 +408,7 @@ class SharedBackendTests:
             model_name=MODEL_NAME,
             metric_type=MetricType.COSINE,
             query_embeddings=QUERY_EMBEDDING,
-            concept_filter=EmbeddingConceptFilter(concept_ids=(HYPERTENSION_ID, ASPIRIN_ID)),
+            concept_filter=ConceptFilter(concept_ids=(HYPERTENSION_ID, ASPIRIN_ID)),
         )
         returned_ids = {r.concept_id for r in results[0]}
         assert returned_ids == {HYPERTENSION_ID, ASPIRIN_ID}
@@ -419,21 +419,63 @@ class SharedBackendTests:
             model_name=MODEL_NAME,
             metric_type=MetricType.COSINE,
             query_embeddings=QUERY_EMBEDDING,
-            concept_filter=EmbeddingConceptFilter(require_standard=True),
+            concept_filter=ConceptFilter(require_standard=True),
         )
         returned_ids = {r.concept_id for r in results[0]}
         assert NON_STANDARD_ID not in returned_ids
         assert HYPERTENSION_ID in returned_ids
 
+    def test_knn_require_standard_excludes_classification_concepts(
+        self, backend: EmbeddingBackend
+    ):
+        upsert_all(backend)
+        results = backend.get_nearest_concepts(
+            model_name=MODEL_NAME,
+            metric_type=MetricType.COSINE,
+            query_embeddings=QUERY_EMBEDDING,
+            concept_filter=ConceptFilter(require_standard=True),
+        )
+        assert {r.concept_id for r in results[0]} == {HYPERTENSION_ID, ASPIRIN_ID}
+
+    def test_knn_include_classification_admits_classification_concepts(
+        self, backend: EmbeddingBackend
+    ):
+        upsert_all(backend)
+        results = backend.get_nearest_concepts(
+            model_name=MODEL_NAME,
+            metric_type=MetricType.COSINE,
+            query_embeddings=QUERY_EMBEDDING,
+            concept_filter=ConceptFilter(require_standard=True, include_classification=True),
+        )
+        assert {r.concept_id for r in results[0]} == {HYPERTENSION_ID, CLASSIFICATION_ID, ASPIRIN_ID}
+
+    def test_knn_include_classification_needs_require_standard(self, backend: EmbeddingBackend):
+        upsert_all(backend)
+        results = backend.get_nearest_concepts(
+            model_name=MODEL_NAME,
+            metric_type=MetricType.COSINE,
+            query_embeddings=QUERY_EMBEDDING,
+            concept_filter=ConceptFilter(include_classification=True),
+        )
+        assert {r.concept_id for r in results[0]} == {record.concept_id for record in CONCEPT_RECORDS}
+
+    def test_get_stored_concept_ids_include_classification_filter(self, backend: EmbeddingBackend):
+        upsert_all(backend)
+        matching = backend.get_stored_concept_ids(
+            model_name=MODEL_NAME,
+            concept_filter=ConceptFilter(require_standard=True, include_classification=True),
+        )
+        assert matching == {HYPERTENSION_ID, CLASSIFICATION_ID, ASPIRIN_ID}
+
     def test_knn_k_controls_result_count_with_filter(self, backend: EmbeddingBackend):
-        """k is the sole result-count control; EmbeddingConceptFilter has no such field."""
+        """k is the sole result-count control."""
         upsert_all(backend)
         results = backend.get_nearest_concepts(
             model_name=MODEL_NAME,
             metric_type=MetricType.COSINE,
             query_embeddings=QUERY_EMBEDDING,
             k=1,
-            concept_filter=EmbeddingConceptFilter(vocabularies=("SNOMED",)),
+            concept_filter=ConceptFilter(vocabularies=("SNOMED",)),
         )
         assert len(results[0]) == 1
         assert results[0][0].concept_id == DIABETES_ID  # nearest SNOMED concept by cosine
@@ -466,7 +508,7 @@ class SharedBackendTests:
         upsert_all(backend)
         matching = backend.get_stored_concept_ids(
             model_name=MODEL_NAME,
-            concept_filter=EmbeddingConceptFilter(domains=("Drug",)),
+            concept_filter=ConceptFilter(domains=("Drug",)),
         )
         assert matching == {ASPIRIN_ID, NON_STANDARD_ID}
 
@@ -474,15 +516,15 @@ class SharedBackendTests:
         upsert_all(backend)
         matching = backend.get_stored_concept_ids(
             model_name=MODEL_NAME,
-            concept_filter=EmbeddingConceptFilter(require_standard=True),
+            concept_filter=ConceptFilter(require_standard=True),
         )
-        assert matching == {HYPERTENSION_ID, DIABETES_ID, ASPIRIN_ID}
+        assert matching == {HYPERTENSION_ID, ASPIRIN_ID}
 
     def test_get_stored_concept_ids_empty_filter_returns_all(self, backend: EmbeddingBackend):
         upsert_all(backend)
         matching = backend.get_stored_concept_ids(
             model_name=MODEL_NAME,
-            concept_filter=EmbeddingConceptFilter(),
+            concept_filter=ConceptFilter(),
         )
         assert matching == {r.concept_id for r in CONCEPT_RECORDS}
 

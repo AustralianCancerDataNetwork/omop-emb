@@ -8,7 +8,7 @@ from typing import Annotated, Any
 
 import typer
 from oa_configurator import ConfigurationError, ResolvedModel, Resolver
-from omop_alchemy.cdm.query import ConceptFilter as CDMConceptFilter
+from omop_alchemy.cdm.query import ConceptFilter
 from omop_llm import build_model_backend_from_resolved
 
 from omop_emb.backends import open_vector_store_reader, open_vector_store_writer
@@ -26,7 +26,6 @@ from omop_emb.config import (
 from omop_emb.interface import EmbeddingReaderInterface, EmbeddingWriterInterface
 from omop_emb.utils.cdm import CDMSessionFactory, check_concept_cdm
 from omop_emb.utils.embedding_utils import (
-    EmbeddingConceptFilter,
     NearestConceptMatch,
 )
 from omop_emb.utils.errors import UnsupportedIndexConfigError
@@ -100,7 +99,7 @@ def add_embeddings(
         bool,
         typer.Option(
             "--standard-only",
-            help="Only embed OMOP standard concepts (standard_concept in 'S' or 'C').",
+            help="Only embed OMOP standard concepts (standard_concept 'S').",
             rich_help_panel="Concept Filters",
         ),
     ] = False,
@@ -228,7 +227,7 @@ def _add_embeddings(
         )
 
         # Filter concepts
-        concept_filter = CDMConceptFilter(
+        concept_filter = ConceptFilter(
             require_standard=standard_only,
             require_active=not include_invalid,
             domains=tuple(domains) if domains else None,
@@ -489,7 +488,7 @@ def add_embeddings_with_index(
         bool,
         typer.Option(
             "--standard-only",
-            help="Only embed OMOP standard concepts (standard_concept in 'S' or 'C').",
+            help="Only embed OMOP standard concepts (standard_concept 'S').",
             rich_help_panel="Concept Filters",
         ),
     ] = False,
@@ -687,7 +686,7 @@ def search(
         bool,
         typer.Option(
             "--standard-only",
-            help="Only return standard OMOP concepts (standard_concept in 'S' or 'C').",
+            help="Only return standard OMOP concepts (standard_concept 'S').",
             rich_help_panel="Concept Filters",
         ),
     ] = False,
@@ -775,7 +774,7 @@ def _search(
         faiss_cache_dir=faiss_cache_dir,
     )
 
-    concept_filter = EmbeddingConceptFilter(
+    concept_filter = ConceptFilter(
         require_standard=standard_only,
         domains=tuple(domains) if domains else None,
         vocabularies=tuple(vocabularies) if vocabularies else None,

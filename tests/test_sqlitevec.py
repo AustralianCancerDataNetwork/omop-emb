@@ -11,6 +11,7 @@ from typing import ClassVar
 import numpy as np
 import pytest
 import sqlalchemy as sa
+from omop_alchemy.cdm.query import ConceptFilter
 from sqlalchemy import event
 
 from omop_emb.backends.base_backend import ConceptEmbeddingRecord
@@ -26,7 +27,6 @@ from omop_emb.backends.sqlitevec.sqlitevec_sql import (
 from omop_emb.config import BackendType, MetricType, SearchMode, VectorPrecision
 from omop_emb.model_registry import RegistryManager, registry_writer_engine
 from omop_emb.model_registry.model_registry_orm import ModelRegistry
-from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
 from omop_emb.utils.errors import UnsupportedIndexConfigError
 
 from .conftest import (
@@ -414,7 +414,7 @@ class TestSQLiteVecMetricTable:
             metric_type=MetricType.COSINE,
             query_embeddings=QUERY_EMBEDDING,
             k=10,
-            concept_filter=EmbeddingConceptFilter(domains=("Condition",)),
+            concept_filter=ConceptFilter(domains=("Condition",)),
         )
         assert len(results[0]) == 10
         assert {m.domain_id for m in results[0]} == {"Condition"}

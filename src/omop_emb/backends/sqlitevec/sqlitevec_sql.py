@@ -10,6 +10,7 @@ from collections.abc import Sequence
 import numpy as np
 from numpy import ndarray
 from oa_configurator import Bindable, Dialect, autocommit_connection, open_connection
+from omop_alchemy.cdm.query import ConceptFilter
 from sqlalchemy import (
     Column,
     Connection,
@@ -34,7 +35,7 @@ from omop_emb.backends.base_backend import ConceptEmbeddingRecord
 from omop_emb.backends.db_utils import apply_concept_filter_where, in_values
 from omop_emb.backends.embedding_table import CONCEPT_METADATA_COLUMNS, EMBEDDING_COLUMN_NAME
 from omop_emb.config import MetricType
-from omop_emb.utils.embedding_utils import EmbeddingArray, EmbeddingConceptFilter
+from omop_emb.utils.embedding_utils import EmbeddingArray
 
 logger = logging.getLogger(__name__)
 
@@ -345,7 +346,7 @@ def _build_knn_stmt(
     table: Table,
     query_vector: ndarray,
     k: int,
-    concept_filter: EmbeddingConceptFilter | None = None,
+    concept_filter: ConceptFilter | None = None,
 ) -> Select:
     """Build a single-vector ``MATCH`` KNN statement. Internal; see :func:`query_knn_batch`.
 
@@ -380,7 +381,7 @@ def query_knn_batch(
     table: Table,
     query_embeddings: EmbeddingArray,
     k: int,
-    concept_filter: EmbeddingConceptFilter | None = None,
+    concept_filter: ConceptFilter | None = None,
 ) -> list[Sequence[Row]]:
     """Run KNN queries against a vec0 table, one per row of *query_embeddings*, in the table's metric.
 
@@ -392,7 +393,7 @@ def query_knn_batch(
         Float32 array of shape ``(N, D)``, one query vector per row.
     k : int
         Maximum number of results to return per vector, at most ``MAX_KNN_K``.
-    concept_filter : EmbeddingConceptFilter, optional
+    concept_filter : ConceptFilter, optional
         Row-level filters applied during the scan, so ``k`` rows pass the filter.
 
     Returns
@@ -425,7 +426,7 @@ def query_knn_batch(
 def query_concept_ids_matching_filter(
     session: Session,
     table: Table,
-    concept_filter: EmbeddingConceptFilter,
+    concept_filter: ConceptFilter,
 ) -> set[int]:
     """Return every ``concept_id`` in `table` satisfying `concept_filter`.
     Used to build an exact FAISS pre-filter set, not for ranking.

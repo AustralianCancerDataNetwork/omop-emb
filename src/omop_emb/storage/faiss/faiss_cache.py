@@ -52,6 +52,8 @@ except ImportError as _faiss_err:
         "Install it with: pip install omop-emb[faiss-cpu]"
     ) from _faiss_err
 
+from omop_alchemy.cdm.query import ConceptFilter
+
 from omop_emb.backends.base_backend import EmbeddingStoreReader, sort_nearest_concept_matches
 from omop_emb.backends.capabilities import IndexCapabilities
 from omop_emb.backends.embedding_table import ConceptEmbeddingRecord
@@ -61,7 +63,6 @@ from omop_emb.model_registry.model_registry_types import EmbeddingModelRecord
 from omop_emb.storage.embedding_bundle import stream_embedding_batches
 from omop_emb.utils.embedding_utils import (
     EmbeddingArray,
-    EmbeddingConceptFilter,
     NearestConceptMatch,
     as_embedding_array,
 )
@@ -283,7 +284,7 @@ class FAISSCache:
         self._max_cached_indices = max_cached_indices
         self._max_cached_filters = max_cached_filters
         self._index_cache: OrderedDict[tuple[MetricType, IndexConfig], faiss.Index] = OrderedDict()
-        self._filter_cache: OrderedDict[EmbeddingConceptFilter, np.ndarray | None] = OrderedDict()
+        self._filter_cache: OrderedDict[ConceptFilter, np.ndarray | None] = OrderedDict()
 
     # ------------------------------------------------------------------
     # Paths
@@ -478,13 +479,13 @@ class FAISSCache:
         metric_type: MetricType,
         index_config: IndexConfig,
         *,
-        concept_filter: EmbeddingConceptFilter | None = None,
+        concept_filter: ConceptFilter | None = None,
         backend: EmbeddingStoreReader | None = None,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         """Search a specific FAISS index for nearest concepts.
 
-        All ``EmbeddingConceptFilter`` fields are applied as true pre-filters
+        All ``ConceptFilter`` fields are applied as true pre-filters
         (via ``IDSelectorBatch``) using the supplied backend.
 
         Parameters
@@ -497,7 +498,7 @@ class FAISSCache:
             Distance metric identifying which on-disk index to load.
         index_config : IndexConfig
             Index configuration identifying which on-disk index to load.
-        concept_filter : EmbeddingConceptFilter, optional
+        concept_filter : ConceptFilter, optional
             Applied as a pre-filter over the live backend.
         backend : EmbeddingStoreReader, optional
             Used to resolve concept_filter to a concept-ID set (via
@@ -585,7 +586,7 @@ class FAISSCache:
 
     def _build_filter_selector_ids(
         self,
-        concept_filter: EmbeddingConceptFilter,
+        concept_filter: ConceptFilter,
         backend: EmbeddingStoreReader,
         index: faiss.Index,
     ) -> np.ndarray | None:

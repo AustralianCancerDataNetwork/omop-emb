@@ -9,6 +9,7 @@ from __future__ import annotations
 import faiss
 import numpy as np
 import pytest
+from omop_alchemy.cdm.query import ConceptFilter
 
 from omop_emb.backends.base_backend import ConceptEmbeddingRecord
 from omop_emb.backends.index_config import FlatIndexConfig, HNSWIndexConfig
@@ -17,7 +18,6 @@ from omop_emb.config import MetricType, SearchMode
 from omop_emb.interface import EmbeddingReaderInterface
 from omop_emb.storage import embedding_bundle
 from omop_emb.storage.faiss.faiss_cache import FAISSCache, FAISSCacheMetadata
-from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
 from omop_emb.utils.errors import UnsupportedIndexConfigError
 
 from .conftest import make_svec_backend, populate
@@ -451,11 +451,41 @@ class TestConceptFilterPrefiltering:
             k=1,
             metric_type=MetricType.L2,
             index_config=FlatIndexConfig(),
-            concept_filter=EmbeddingConceptFilter(domains=("Drug",)),
+            concept_filter=ConceptFilter(domains=("Drug",)),
             backend=backend,
         )
         returned_ids = {r.concept_id for r in results[0]}
         assert returned_ids == {5}
+
+    def test_search_applies_include_classification(self, tmp_path):
+        backend = make_svec_backend()
+        records = [
+            ConceptEmbeddingRecord(
+                concept_id=i,
+                domain_id="Test",
+                vocabulary_id="Test",
+                is_standard=i == 1,
+                is_valid=True,
+                is_classification=i == 2,
+            )
+            for i in _L2_IDS
+        ]
+        populate(backend, records, _L2_VECS, model_name=_MODEL)
+        cache = _build_faiss(tmp_path, backend, MetricType.L2)
+
+        def search(concept_filter: ConceptFilter) -> set[int]:
+            results = cache.search(
+                _L2_QUERY,
+                k=len(records),
+                metric_type=MetricType.L2,
+                index_config=FlatIndexConfig(),
+                concept_filter=concept_filter,
+                backend=backend,
+            )
+            return {r.concept_id for r in results[0]}
+
+        assert search(ConceptFilter(require_standard=True)) == {1}
+        assert search(ConceptFilter(require_standard=True, include_classification=True)) == {1, 2}
 
     def test_search_populates_concept_filter_metadata(self, tmp_path):
         """When a backend is passed, matches must carry domain_id/vocabulary_id/
@@ -491,7 +521,7 @@ class TestConceptFilterPrefiltering:
                 k=4,
                 metric_type=MetricType.L2,
                 index_config=FlatIndexConfig(),
-                concept_filter=EmbeddingConceptFilter(concept_ids=(1,)),
+                concept_filter=ConceptFilter(concept_ids=(1,)),
             )
 
 

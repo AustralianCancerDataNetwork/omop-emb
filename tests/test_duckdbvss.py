@@ -14,12 +14,13 @@ pytest.importorskip(
     "duckdb_sqlalchemy", reason="omop-emb[duckdbvss] not installed: skipping duckdbvss tests"
 )
 
+from omop_alchemy.cdm.query import ConceptFilter
+
 from omop_emb.backends.base_backend import ConceptEmbeddingRecord
 from omop_emb.backends.duckdbvss.duckdbvss_backend import DuckDBVSSEmbeddingBackend
 from omop_emb.backends.duckdbvss.duckdbvss_sql import _build_knn_stmt
 from omop_emb.backends.index_config import FlatIndexConfig, HNSWIndexConfig
 from omop_emb.config import IndexType, MetricType, SearchMode
-from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
 from omop_emb.utils.errors import UnsupportedIndexConfigError
 
 from .conftest import (
@@ -184,7 +185,7 @@ class TestDuckDBVSSHNSWBackend:
         )
         if indexed:
             backend.rebuild_index(model_name=MODEL_NAME, index_config=self.HNSW_CONFIG)
-        concept_filter = EmbeddingConceptFilter(domains=("Condition",)) if filtered else None
+        concept_filter = ConceptFilter(domains=("Condition",)) if filtered else None
 
         def search():
             (matches,) = backend.get_nearest_concepts(
@@ -216,7 +217,7 @@ class TestDuckDBVSSHNSWBackend:
         backend: DuckDBVSSEmbeddingBackend,
         *,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
-        concept_filter: EmbeddingConceptFilter | None = None,
+        concept_filter: ConceptFilter | None = None,
     ) -> bool:
         """Check the plan for the statement built by the search path."""
         record = registered_model(backend, MODEL_NAME)
@@ -287,7 +288,7 @@ class TestDuckDBVSSHNSWBackend:
             model_name=MODEL_NAME,
             metric_type=MetricType.COSINE,
             query_embeddings=query,
-            concept_filter=EmbeddingConceptFilter(vocabularies=("RARE",)),
+            concept_filter=ConceptFilter(vocabularies=("RARE",)),
             k=5,
         )
         assert len(results[0]) == 5

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from oa_configurator import Resolver
+from omop_alchemy.cdm.query import ConceptFilter
 from omop_llm import build_model_backend_from_resolved
 from omop_llm.providers import canonical_model_name
 from sqlalchemy import Engine, event, func, select, text
@@ -19,7 +20,6 @@ from omop_emb.backends.pgvector import PGVectorEmbeddingBackend
 from omop_emb.backends.pgvector.pg_sql import get_distance, query_nearest_concept_ids
 from omop_emb.config import BackendType, MetricType, OmopEmbConfig, SearchMode, VectorPrecision
 from omop_emb.model_registry import EmbeddingModelRecord
-from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
 
 _READ_ONLY_STATEMENTS = ("select", "set local", "explain", "with", "show", "prepare", "deallocate")
 
@@ -77,7 +77,7 @@ class Store:
     def search(
         self,
         vector: np.ndarray,
-        concept_filter: EmbeddingConceptFilter | None,
+        concept_filter: ConceptFilter | None,
         k: int,
         setting: Setting,
     ) -> tuple[list[tuple[int, float]], float]:
@@ -120,7 +120,7 @@ class Store:
             return ordered, elapsed
 
     def exact(
-        self, vector: np.ndarray, concept_filter: EmbeddingConceptFilter | None, k: int
+        self, vector: np.ndarray, concept_filter: ConceptFilter | None, k: int
     ) -> list[tuple[int, float]]:
         """The exact nearest concepts, by a scan of every row that passes the filter."""
         with Session(self.engine) as session:

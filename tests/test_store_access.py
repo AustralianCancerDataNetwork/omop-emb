@@ -14,6 +14,7 @@ from oa_configurator import (
     Resolver,
     StackConfig,
 )
+from omop_alchemy.cdm.query import ConceptFilter
 from sqlalchemy import event, text
 from sqlalchemy.exc import InternalError, OperationalError
 
@@ -28,7 +29,6 @@ from omop_emb.backends.index_config import FlatIndexConfig
 from omop_emb.config import BackendType, MetricType, SearchMode
 from omop_emb.model_registry.model_registry_orm import ModelRegistry
 from omop_emb.storage.embedding_bundle import export_bundle
-from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
 from omop_emb.utils.errors import ModelRegistrationConflictError, ReadOnlyStoreError
 
 from .conftest import (
@@ -357,7 +357,7 @@ def _assert_every_read_works_without_mutating_sql(store) -> None:
             assert reader.get_stored_concept_ids(model_name=_MODEL) == stored_ids
             assert reader.get_stored_concept_ids(
                 model_name=_MODEL,
-                concept_filter=EmbeddingConceptFilter(
+                concept_filter=ConceptFilter(
                     concept_ids=tuple(stored_ids), domains=("Drug",), vocabularies=("RxNorm",)
                 ),
             ) == {ASPIRIN_ID, NON_STANDARD_ID}
@@ -381,7 +381,7 @@ def _assert_every_read_works_without_mutating_sql(store) -> None:
                 model_name=_MODEL,
                 metric_type=MetricType.COSINE,
                 query_embeddings=CONCEPT_EMBEDDINGS[:1],
-                concept_filter=EmbeddingConceptFilter(domains=("Condition",)),
+                concept_filter=ConceptFilter(domains=("Condition",)),
                 k=1,
             )
             assert matches[0][0].concept_id == HYPERTENSION_ID
@@ -407,7 +407,7 @@ def test_flat_reader_returns_a_definitively_short_row_in_either_mode(tmp_path, m
             model_name=_MODEL,
             metric_type=MetricType.COSINE,
             query_embeddings=CONCEPT_EMBEDDINGS[:1],
-            concept_filter=EmbeddingConceptFilter(concept_ids=(HYPERTENSION_ID,)),
+            concept_filter=ConceptFilter(concept_ids=(HYPERTENSION_ID,)),
             k=2,
             search_mode=mode,
         )

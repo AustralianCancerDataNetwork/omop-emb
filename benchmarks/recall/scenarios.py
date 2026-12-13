@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
+from omop_alchemy.cdm.query import ConceptFilter
 
 PROFILES: dict[str, tuple[bool, bool]] = {
     "any": (False, False),
@@ -53,13 +53,13 @@ class Scenario:
 
     def concept_filter(
         self, domains: tuple[str, ...] | None = None
-    ) -> EmbeddingConceptFilter | None:
+    ) -> ConceptFilter | None:
         """The filter this scenario sends, optionally naming other domains."""
         active, standard = PROFILES[self.profile]
         domains = self.domains if domains is None else domains
         if not domains and not active and not standard:
             return None
-        return EmbeddingConceptFilter(
+        return ConceptFilter(
             domains=domains or None, require_active=active, require_standard=standard
         )
 

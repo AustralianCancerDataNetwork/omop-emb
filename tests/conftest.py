@@ -26,6 +26,7 @@ from oa_configurator import (
 )
 from oa_configurator.migrations import version_table_name
 from omop_alchemy.cdm.model.vocabulary import Concept
+from omop_alchemy.cdm.query import ConceptFilter
 from omop_alchemy.cross_database import cdm_sessionmaker
 
 from omop_emb import migrate
@@ -56,7 +57,6 @@ from omop_emb.model_registry.model_registry_orm import (
 from omop_emb.model_registry.model_registry_types import EmbeddingModelRecord
 from omop_emb.utils.embedding_utils import (
     EmbeddingArray,
-    EmbeddingConceptFilter,
     NearestConceptMatch,
 )
 
@@ -163,7 +163,7 @@ CONCEPT_RECORDS: tuple[ConceptEmbeddingRecord, ...] = (
         concept_id=DIABETES_ID,
         domain_id="Condition",
         vocabulary_id="SNOMED",
-        is_standard=True,
+        is_standard=False,
         is_valid=True,
         is_classification=True,
     ),
@@ -370,7 +370,7 @@ class FakeStoreReader(EmbeddingStoreReader):
         raise NotImplementedError
 
     def get_stored_concept_ids(
-        self, *, model_name: str, concept_filter: EmbeddingConceptFilter | None = None
+        self, *, model_name: str, concept_filter: ConceptFilter | None = None
     ) -> set[int]:
         raise NotImplementedError
 
@@ -396,7 +396,7 @@ class FakeStoreReader(EmbeddingStoreReader):
         model_name: str,
         metric_type: MetricType,
         query_embeddings: EmbeddingArray,
-        concept_filter: EmbeddingConceptFilter | None = None,
+        concept_filter: ConceptFilter | None = None,
         k: int = 10,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:

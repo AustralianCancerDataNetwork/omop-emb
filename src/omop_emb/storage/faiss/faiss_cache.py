@@ -575,6 +575,7 @@ class FAISSCache:
                         vocabulary_id=meta.vocabulary_id if meta else None,
                         is_standard=meta.is_standard if meta else None,
                         is_active=meta.is_valid if meta else None,
+                        is_classification=meta.is_classification if meta else None,
                     )
                 )
             results.append(tuple(row_matches))

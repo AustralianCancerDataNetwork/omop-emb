@@ -526,6 +526,7 @@ class PGVectorEmbeddingBackend(EmbeddingBackend[type[PGEmbeddingTable]]):
                     vocabulary_id=row.vocabulary_id,
                     is_standard=bool(row.is_standard),
                     is_active=bool(row.is_valid),
+                    is_classification=bool(row.is_classification),
                 )
                 for row in rows
             )

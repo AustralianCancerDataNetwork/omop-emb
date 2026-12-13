@@ -154,6 +154,7 @@ omop-emb embeddings search --query "hypertension" [OPTIONS]
 | `--queries-file` | `None` | Path to a `.txt` file with one query per line. |
 | `--metric-type` | `cosine` | Distance metric for search. |
 | `--k` | `10` | Number of nearest concepts to return per query. |
+| `--distinct` | off | Keep one concept per concept name, so same-name concepts do not fill several of the `--k` results. A standard or classification concept is kept, then the lowest concept ID. |
 | `--faiss-cache-dir` | vector store's configured `faiss_cache_dir` | Use a FAISS sidecar index instead of the primary backend. Requires `omop-emb[faiss-cpu]`. |
 
 **Concept Filters**

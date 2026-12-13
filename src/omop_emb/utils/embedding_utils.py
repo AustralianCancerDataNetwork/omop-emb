@@ -60,7 +60,8 @@ class NearestConceptMatch:
     """Single nearest-neighbour result as returned to callers.
 
     ``concept_id`` and ``similarity`` are always populated by the backend.
-    ``domain_id``, ``vocabulary_id``, ``is_standard``, and ``is_active`` are
+    ``domain_id``, ``vocabulary_id``, ``is_standard``, ``is_active`` and
+    ``is_classification`` are
     also populated by the backend directly from the embedding table's filter
     columns (see :class:`~omop_emb.backends.embedding_table.ConceptEmbeddingMixin`),
     so they are available regardless of whether a CDM engine is configured.
@@ -89,6 +90,9 @@ class NearestConceptMatch:
         ``True`` if ``invalid_reason`` is not ``'D'`` or ``'U'``, taken from
         the embedding table. ``None`` only if the backend could not resolve
         it.
+    is_classification : bool, optional
+        ``True`` if ``standard_concept`` is ``'C'``, taken from the embedding
+        table. ``None`` only if the backend could not resolve it.
     """
 
     concept_id: int
@@ -98,6 +102,7 @@ class NearestConceptMatch:
     vocabulary_id: str | None = None
     is_standard: bool | None = None
     is_active: bool | None = None
+    is_classification: bool | None = None
 
     def to_dict(self) -> dict:
         """Convert to a dictionary for serialization."""

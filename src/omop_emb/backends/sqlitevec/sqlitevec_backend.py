@@ -32,6 +32,7 @@ from omop_emb.backends.base_backend import (
 from omop_emb.backends.capabilities import BackendCapabilities, IndexCapabilities
 from omop_emb.backends.index_config import FlatIndexConfig, IndexConfig
 from omop_emb.backends.sqlitevec.sqlitevec_sql import (
+    MAX_KNN_K,
     database_size,
     ddl_create_vec0,
     ddl_drop_vec0,
@@ -107,6 +108,8 @@ class SQLiteVecEmbeddingBackend(EmbeddingBackend[Table]):
       a Core :class:`~sqlalchemy.Table` used for every query except the initial
       ``CREATE VIRTUAL TABLE``.
     """
+
+    _MAX_FETCH_K: ClassVar[int | None] = MAX_KNN_K
 
     # https://alexgarcia.xyz/sqlite-vec/features/vec0.html
     # The metric is declared on the vec0 column, so each table is locked to one of them.
@@ -321,6 +324,7 @@ class SQLiteVecEmbeddingBackend(EmbeddingBackend[Table]):
                     vocabulary_id=row.vocabulary_id,
                     is_standard=bool(row.is_standard),
                     is_active=bool(row.is_valid),
+                    is_classification=bool(row.is_classification),
                 )
                 for row in rows
             )

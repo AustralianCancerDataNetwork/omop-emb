@@ -46,6 +46,7 @@ from omop_emb.backends.base_backend import (
     EmbeddingBackend,
     EmbeddingModelRecord,
     EmbeddingStoreReader,
+    search_distinct,
 )
 from omop_emb.backends.index_config import IndexConfig
 from omop_emb.config import BackendType, MetricType, SearchMode, VectorPrecision
@@ -276,6 +277,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         k: int | None = None,
         faiss_index_config: IndexConfig | None = None,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
+        distinct: bool = False,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         """Return nearest stored concepts for each query embedding row.
 
@@ -294,6 +296,12 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
             matches. ``EXHAUSTIVE`` evaluates every eligible vector and raises
             if the selected index cannot be bypassed. FLAT indexes and
             filtered DuckDB queries are always exhaustive.
+        distinct : bool, optional
+            Keep one match per concept name. This relies on ``concept_name``
+            being the only embedded text: same-name concepts then have
+            identical vectors and exactly equal similarity, which is how they
+            are recognised. The kept match is a standard or classification
+            concept, then the lowest concept ID.
 
         Returns
         -------
@@ -312,7 +320,8 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         """
         effective_k = _resolve_k(k, self._k)
 
-        if self._faiss_cache is not None:
+        faiss_cache = self._faiss_cache
+        if faiss_cache is not None:
             if faiss_index_config is None:
                 raise ValueError(
                     "faiss_index_config is required when a FAISS cache is configured. "
@@ -320,24 +329,31 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
                     "for approximate search."
                 )
             record = self._backend.get_registered_model(model_name=self.canonical_model_name)
-            if record is not None and self._faiss_cache.is_fresh(
+            if record is not None and faiss_cache.is_fresh(
                 record, self._metric_type, faiss_index_config
             ):
                 logger.info(
                     "Using FAISS cache for search (model='%s', cache='%s').",
                     self.canonical_model_name,
-                    self._faiss_cache.model_dir,
+                    faiss_cache.model_dir,
                 )
-                raw = self._faiss_cache.search(
-                    query_embedding,
-                    effective_k,
-                    self._metric_type,
-                    faiss_index_config,
-                    concept_filter=concept_filter,
-                    backend=self._backend,
-                    search_mode=search_mode,
-                )
-                return self._enrich(raw)
+
+                def search(batch: EmbeddingArray, limit: int):
+                    return faiss_cache.search(
+                        batch,
+                        limit,
+                        self._metric_type,
+                        faiss_index_config,
+                        concept_filter=concept_filter,
+                        backend=self._backend,
+                        search_mode=search_mode,
+                    )
+
+                if distinct:
+                    return self._enrich(
+                        search_distinct(search, as_embedding_array(query_embedding), effective_k)
+                    )
+                return self._enrich(search(query_embedding, effective_k))
 
         raw = self._backend.get_nearest_concepts(
             model_name=self.canonical_model_name,
@@ -346,6 +362,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
             concept_filter=concept_filter,
             k=effective_k,
             search_mode=search_mode,
+            distinct=distinct,
         )
         return self._enrich(raw)
 
@@ -359,6 +376,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         k: int | None = None,
         faiss_index_config: IndexConfig | None = None,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
+        distinct: bool = False,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         """Embed *query_texts* then search for nearest concepts."""
         if model_backend is None:
@@ -379,6 +397,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
             k=k,
             faiss_index_config=faiss_index_config,
             search_mode=search_mode,
+            distinct=distinct,
         )
 
     def get_embeddings_by_concept_ids(
@@ -1043,6 +1062,7 @@ class EmbeddingWriterInterface(EmbeddingReaderInterface[EmbeddingBackend]):
         k: int | None = None,
         faiss_index_config: IndexConfig | None = None,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
+        distinct: bool = False,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         return super().get_nearest_concepts_from_query_texts(
             query_texts=query_texts,
@@ -1052,4 +1072,5 @@ class EmbeddingWriterInterface(EmbeddingReaderInterface[EmbeddingBackend]):
             k=k,
             faiss_index_config=faiss_index_config,
             search_mode=search_mode,
+            distinct=distinct,
         )

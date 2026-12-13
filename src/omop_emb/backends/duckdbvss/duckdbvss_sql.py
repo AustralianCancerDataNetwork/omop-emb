@@ -306,6 +306,7 @@ def _build_knn_stmt(
             embedding_table.vocabulary_id,
             embedding_table.is_standard,
             embedding_table.is_valid,
+            embedding_table.is_classification,
         )
         .order_by(distance)
         .limit(k)

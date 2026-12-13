@@ -340,6 +340,40 @@ def test_interface_rejects_exhaustive_search_on_a_fresh_faiss_hnsw_cache(tmp_pat
 
 
 @pytest.mark.unit
+def test_interface_distinct_collapses_identical_vectors_on_the_faiss_path(tmp_path):
+    backend = make_svec_backend()
+    records = [
+        ConceptEmbeddingRecord(
+            concept_id=i,
+            domain_id="Test",
+            vocabulary_id="Test",
+            is_standard=i == 3,
+            is_valid=True,
+        )
+        for i in (1, 2, 3, 4)
+    ]
+    vectors = np.array([[1, 0], [1, 0], [1, 0], [0, 1]], dtype=np.float32)
+    populate(backend, records, vectors, model_name=_MODEL)
+    config = FlatIndexConfig()
+    _build_faiss(tmp_path, backend, MetricType.COSINE)
+    interface = EmbeddingReaderInterface(
+        model=_MODEL,
+        backend=backend,
+        metric_type=MetricType.COSINE,
+        faiss_cache_dir=str(tmp_path / "faiss_cache"),
+    )
+
+    def nearest(*, distinct: bool) -> list[int]:
+        (row,) = interface.get_nearest_concepts(
+            _COSINE_QUERY, k=4, faiss_index_config=config, distinct=distinct
+        )
+        return [match.concept_id for match in row]
+
+    assert nearest(distinct=False) == [1, 2, 3, 4]
+    assert nearest(distinct=True) == [3, 4]
+
+
+@pytest.mark.unit
 class TestHNSWEfSearch:
     """efSearch from HNSWIndexConfig is applied to the loaded index."""
 

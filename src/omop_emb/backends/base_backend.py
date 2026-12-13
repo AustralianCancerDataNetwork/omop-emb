@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -8,6 +9,7 @@ from datetime import datetime
 from functools import wraps
 from typing import (
     Any,
+    ClassVar,
     Concatenate,
     Protocol,
     Self,
@@ -85,13 +87,94 @@ def writes[B: EmbeddingBackend, **P, R](
     return wrapper
 
 
+def _in_canonical_order(matches: Iterable[NearestConceptMatch]) -> list[NearestConceptMatch]:
+    """Order matches by descending similarity, then ascending concept ID."""
+    return sorted(matches, key=lambda match: (-match.similarity, match.concept_id))
+
+
 def sort_nearest_concept_matches(
     rows: Sequence[Sequence[NearestConceptMatch]],
 ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
     """Put returned matches in canonical order without changing cutoff membership."""
-    return tuple(
-        tuple(sorted(row, key=lambda match: (-match.similarity, match.concept_id))) for row in rows
-    )
+    return tuple(tuple(_in_canonical_order(row)) for row in rows)
+
+
+def _collapse_equal_similarity(
+    matches: Sequence[NearestConceptMatch],
+    *,
+    drop_last_group: bool,
+) -> list[NearestConceptMatch]:
+    """Keep the best match of each group sharing exactly one similarity, in canonical order.
+
+    The best match is a standard or classification concept, then the lowest
+    concept ID. The last group is dropped when it may continue past the fetch limit.
+    """
+    groups: dict[float, list[NearestConceptMatch]] = {}
+    for match in _in_canonical_order(matches):
+        groups.setdefault(match.similarity, []).append(match)
+    ordered = list(groups.values())
+    if drop_last_group:
+        ordered = ordered[:-1]
+    return [
+        min(
+            group,
+            key=lambda match: (
+                not (match.is_standard or match.is_classification),
+                match.concept_id,
+            ),
+        )
+        for group in ordered
+    ]
+
+
+def search_distinct(
+    search: Callable[[EmbeddingArray, int], Sequence[Sequence[NearestConceptMatch]]],
+    query_embeddings: EmbeddingArray,
+    k: int,
+    *,
+    max_fetch: int | None = None,
+    overfetch: int = 2,
+) -> tuple[tuple[NearestConceptMatch, ...], ...]:
+    """Return up to k matches per query with equal-similarity matches collapsed to one.
+
+    Parameters
+    ----------
+    search : Callable[[EmbeddingArray, int], Sequence[Sequence[NearestConceptMatch]]]
+        Runs the queries and returns up to the given number of matches for each.
+    query_embeddings : EmbeddingArray
+        Array of shape ``(Q, D)``.
+    k : int
+        Maximum number of matches per query after collapsing.
+    max_fetch : int, optional
+        Largest number of matches the search can return per query.
+    overfetch : int
+        Initial fetch size as a multiple of ``k``. The fetch size doubles for
+        queries that still have fewer than ``k`` matches.
+
+    Returns
+    -------
+    tuple[tuple[NearestConceptMatch, ...], ...]
+        Shape ``(Q, <=k)`` in canonical order.
+    """
+    limit = max_fetch if max_fetch is not None else sys.maxsize
+    fetch = min(k * overfetch, limit)
+    pending = list(range(len(query_embeddings)))
+    results: dict[int, tuple[NearestConceptMatch, ...]] = {}
+    while pending:
+        rows = search(query_embeddings[pending], fetch)
+        retry: list[int] = []
+        for index, row in zip(pending, rows):
+            # Less than fetch rows means the backend has no more to give
+            # More than limit rows means the backend has a hard limit on how many it can return
+            final = len(row) < fetch or fetch >= limit
+            kept = _collapse_equal_similarity(row, drop_last_group=not final)
+            if len(kept) >= k or final:
+                results[index] = tuple(kept[:k])
+            else:
+                retry.append(index)
+        pending = retry
+        fetch = min(fetch * 2, limit)
+    return tuple(results[index] for index in range(len(query_embeddings)))
 
 
 # ---------------------------------------------------------------------------
@@ -166,6 +249,7 @@ class EmbeddingStoreReader(Protocol):
         concept_filter: ConceptFilter | None = None,
         k: int = ...,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
+        distinct: bool = False,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]: ...
 
     def physical_indexes(self, model_name: str) -> tuple[str, ...]: ...
@@ -218,6 +302,7 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
     """
 
     DEFAULT_K_NEAREST = 10
+    _MAX_FETCH_K: ClassVar[int | None] = None
     _DELETE_CHUNK_SIZE = 100_000
 
     def __init__(
@@ -1083,6 +1168,7 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
         concept_filter: ConceptFilter | None = None,
         k: int = DEFAULT_K_NEAREST,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
+        distinct: bool = False,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         """Find the nearest stored concepts for one or more query vectors.
 
@@ -1106,6 +1192,12 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
             select the matches. ``EXHAUSTIVE`` evaluates every eligible
             vector. FLAT indexes and filtered DuckDB queries are always
             exhaustive.
+        distinct : bool, optional
+            Keep one match per concept name. This relies on ``concept_name``
+            being the only embedded text: same-name concepts then have
+            identical vectors and exactly equal similarity, which is how they
+            are recognised. The kept match is a standard or classification
+            concept, then the lowest concept ID.
 
         Returns
         -------
@@ -1133,15 +1225,23 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
         self.capabilities.index(record.index_config.index_type).validate_search_mode(
             record.index_config, search_mode, backend=self.backend_name
         )
-        rows = self._get_nearest_concepts_impl(
-            model_record=record,
-            metric_type=metric_type,
-            query_embeddings=as_embedding_array(query_embeddings, record.dimensions),
-            concept_filter=concept_filter,
-            k=k,
-            search_mode=search_mode,
-        )
-        return sort_nearest_concept_matches(rows)
+        queries = as_embedding_array(query_embeddings, record.dimensions)
+
+        def search(
+            batch: EmbeddingArray, limit: int
+        ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
+            return self._get_nearest_concepts_impl(
+                model_record=record,
+                metric_type=metric_type,
+                query_embeddings=batch,
+                concept_filter=concept_filter,
+                k=limit,
+                search_mode=search_mode,
+            )
+
+        if distinct:
+            return search_distinct(search, queries, k, max_fetch=self._MAX_FETCH_K)
+        return sort_nearest_concept_matches(search(queries, k))
 
     @abstractmethod
     def _get_nearest_concepts_impl(

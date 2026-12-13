@@ -40,3 +40,4 @@ def test_search_skips_enrichment_when_cdm_is_unconfigured(monkeypatch):
     cli_embeddings.search(queries=["query"])
 
     assert search_args["cdm_sessions"] is None
+    assert search_args["distinct"] is False

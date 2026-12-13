@@ -7,7 +7,6 @@ from typing import cast
 import numpy as np
 import pytest
 import sqlalchemy as sa
-from oa_configurator import Dialect
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateIndex
 
@@ -244,7 +243,6 @@ class TestSingleDomainFilter:
             sa.select(table.concept_id),
             sa.inspect(table).columns,
             ConceptFilter(domains=domains),
-            dialect=Dialect.POSTGRESQL,
             inline_single_domain=inline,
         )
         return str(

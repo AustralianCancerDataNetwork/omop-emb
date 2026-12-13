@@ -1,24 +1,16 @@
 """Backend-agnostic database utilities shared across storage backends."""
 
-import json
-from collections.abc import Sequence
 from typing import Any
 
-from oa_configurator import Dialect
 from omop_alchemy.cdm.query import ConceptFilter
+from omop_alchemy.statements import in_values
 from sqlalchemy import (
     Column,
-    ColumnElement,
-    Integer,
     Select,
     Table,
-    any_,
     bindparam,
-    func,
     or_,
-    select,
 )
-from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.sql.base import ColumnCollection
 
@@ -48,45 +40,11 @@ def table_for(model: type[DeclarativeBase]) -> Table:
     return table
 
 
-def in_values(column: Column[Any], values: Sequence[Any], *, dialect: str) -> ColumnElement[bool]:
-    """Return ``column IN values`` with values sent as one bind parameter, whatever their number.
-
-    PostgreSQL and DuckDB compare against one array parameter
-    (``= ANY(:values)``); SQLite reads one JSON text parameter through
-    ``json_each``. All are semi-joins, so duplicate values never duplicate
-    rows.
-
-    Parameters
-    ----------
-    column : Column
-        Integer or text column to filter.
-    values : Sequence
-        Values to match.
-    dialect : str
-        ``'postgresql'``, ``'sqlite'``, or ``'duckdb'``.
-
-    Returns
-    -------
-    ColumnElement[bool]
-    """
-    cast_value = int if isinstance(column.type, Integer) else str
-    plain = [cast_value(v) for v in values]
-    if dialect == Dialect.POSTGRESQL:
-        return column == any_(bindparam(None, plain, type_=ARRAY(column.type)))
-    if dialect == Dialect.DUCKDB:
-        return column == any_(bindparam(None, plain))
-    if dialect == Dialect.SQLITE:
-        listed = func.json_each(bindparam(None, json.dumps(plain))).table_valued("value")
-        return column.in_(select(listed.c.value))
-    raise ValueError(f"Unsupported dialect: {dialect}")
-
-
 def apply_concept_filter_where(
     stmt: Select,
     columns: ColumnCollection[str, Column[Any]],
     concept_filter: ConceptFilter,
     *,
-    dialect: str,
     inline_single_domain: bool = False,
 ) -> Select:
     """Apply concept_filter's WHERE-clause constraints to stmt.
@@ -98,8 +56,6 @@ def apply_concept_filter_where(
         ``embedding_table.c`` (Core) or ``sa.inspect(embedding_table).columns``
         (ORM). Both expose the TEmbeddingTable columns as real ``Column`` objects.
     concept_filter : ConceptFilter
-    dialect : str
-        ``'postgresql'``, ``'sqlite'``, or ``'duckdb'``.
     inline_single_domain : bool, optional
         Compare a filter with exactly one domain by equality with the domain
         written into the statement. The database can then prove that the
@@ -111,9 +67,7 @@ def apply_concept_filter_where(
     Select
     """
     if concept_filter.concept_ids is not None:
-        stmt = stmt.where(
-            in_values(columns.concept_id, concept_filter.concept_ids, dialect=dialect)
-        )
+        stmt = stmt.where(in_values(columns.concept_id, concept_filter.concept_ids))
     if concept_filter.domains is not None:
         if inline_single_domain and len(concept_filter.domains) == 1:
             (domain,) = concept_filter.domains
@@ -122,11 +76,9 @@ def apply_concept_filter_where(
                 == bindparam(None, str(domain), type_=columns.domain_id.type, literal_execute=True)
             )
         else:
-            stmt = stmt.where(in_values(columns.domain_id, concept_filter.domains, dialect=dialect))
+            stmt = stmt.where(in_values(columns.domain_id, concept_filter.domains))
     if concept_filter.vocabularies is not None:
-        stmt = stmt.where(
-            in_values(columns.vocabulary_id, concept_filter.vocabularies, dialect=dialect)
-        )
+        stmt = stmt.where(in_values(columns.vocabulary_id, concept_filter.vocabularies))
     if concept_filter.require_standard:
         stmt = stmt.where(
             or_(columns.is_standard == True, columns.is_classification == True)

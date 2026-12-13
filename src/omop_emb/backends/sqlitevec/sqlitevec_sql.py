@@ -9,8 +9,9 @@ from collections.abc import Sequence
 
 import numpy as np
 from numpy import ndarray
-from oa_configurator import Bindable, Dialect, autocommit_connection, open_connection
+from oa_configurator import Bindable, autocommit_connection, open_connection
 from omop_alchemy.cdm.query import ConceptFilter
+from omop_alchemy.statements import in_values
 from sqlalchemy import (
     Column,
     Connection,
@@ -32,7 +33,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
 from omop_emb.backends.base_backend import ConceptEmbeddingRecord
-from omop_emb.backends.db_utils import apply_concept_filter_where, in_values
+from omop_emb.backends.db_utils import apply_concept_filter_where
 from omop_emb.backends.embedding_table import CONCEPT_METADATA_COLUMNS, EMBEDDING_COLUMN_NAME
 from omop_emb.config import MetricType
 from omop_emb.utils.embedding_utils import EmbeddingArray
@@ -280,7 +281,7 @@ def _where_concept_ids(table: Table, concept_ids: Sequence[int]) -> list[ColumnE
     """
     ids = list(dict.fromkeys(int(i) for i in concept_ids))
     if len(ids) > POINT_LOOKUP_MAX:
-        return [in_values(table.c.concept_id, ids, dialect=Dialect.SQLITE)]
+        return [in_values(table.c.concept_id, ids)]
     return [table.c.concept_id == i for i in ids]
 
 
@@ -371,7 +372,7 @@ def _build_knn_stmt(
     )
 
     if concept_filter is not None:
-        stmt = apply_concept_filter_where(stmt, table.c, concept_filter, dialect=Dialect.SQLITE)
+        stmt = apply_concept_filter_where(stmt, table.c, concept_filter)
 
     return stmt
 
@@ -431,9 +432,7 @@ def query_concept_ids_matching_filter(
     """Return every ``concept_id`` in `table` satisfying `concept_filter`.
     Used to build an exact FAISS pre-filter set, not for ranking.
     """
-    stmt = apply_concept_filter_where(
-        select(table.c.concept_id), table.c, concept_filter, dialect=Dialect.SQLITE
-    )
+    stmt = apply_concept_filter_where(select(table.c.concept_id), table.c, concept_filter)
     rows = session.execute(stmt).all()
     return {int(row[0]) for row in rows}
 

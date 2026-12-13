@@ -119,9 +119,9 @@ def recreate_vec0(bind: Bindable, table_name: str, dimensions: int, metric_type:
     -----
     A vec0 table cannot be altered or renamed, so rows are copied to a staging
     table, the original is recreated, and rows are copied back, in one
-    transaction. The transaction is opened explicitly because the sqlite
-    driver does not open one for DDL, so a failure would otherwise leave the
-    staging table behind.
+    transaction. The transaction is opened explicitly because the sqlite driver
+    does not open one for DDL, so a failure would otherwise leave the staging
+    table behind.
     """
     staging = f"{table_name}__rebuild"
     columns = ", ".join([*(c.name for c in CONCEPT_METADATA_COLUMNS), EMBEDDING_COLUMN_NAME])
@@ -333,6 +333,7 @@ def dml_upsert_rows(
                 "vocabulary_id": rec.vocabulary_id,
                 "is_standard": rec.is_standard,
                 "is_valid": rec.is_valid,
+                "is_classification": rec.is_classification,
                 EMBEDDING_COLUMN_NAME: _embedding_to_blob(emb),
             }
             for rec, emb in zip(records, embeddings)
@@ -528,7 +529,7 @@ def query_metadata_by_ids(
     """Return filter metadata rows for the stored concepts among concept_ids.
 
     Columns: ``concept_id``, ``domain_id``, ``vocabulary_id``, ``is_standard``,
-    ``is_valid``. Row-to-domain-object conversion is the caller's job.
+    ``is_valid``, ``is_classification``. Row-to-domain-object conversion is the caller's job.
     """
     return [
         row
@@ -540,6 +541,7 @@ def query_metadata_by_ids(
                 table.c.vocabulary_id,
                 table.c.is_standard,
                 table.c.is_valid,
+                table.c.is_classification,
             ).where(condition)
         )
     ]

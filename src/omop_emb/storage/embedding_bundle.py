@@ -22,11 +22,15 @@ instead of materialising the full array in memory)::
     vocabulary_ids   str      (n,)
     is_standard      bool     (n,)
     is_valid         bool     (n,)
+    is_classification bool    (n,)
 
 Root attributes::
 
     schema_version, omop_emb_version, model_name, dimensions,
     provider_type, index_config, row_count, exported_at
+
+Schema versions 1 and 2 have no ``is_classification`` dataset. Reading one
+treats every concept as not a classification concept.
 
 Schema version 1 additionally stored ``metric_type``: the HNSW metric, or a
 ``cosine`` placeholder for FLAT. Reading a version 1 bundle checks it
@@ -56,8 +60,9 @@ from omop_emb.config import MetricType, VectorPrecision
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2
-SUPPORTED_SCHEMA_VERSIONS = (1, 2)
+SCHEMA_VERSION = 3
+SUPPORTED_SCHEMA_VERSIONS = (1, 2, 3)
+CLASSIFICATION_SCHEMA_VERSION = 3
 
 CONCEPT_IDS = "concept_ids"
 EMBEDDINGS = "embeddings"
@@ -65,6 +70,7 @@ DOMAIN_IDS = "domain_ids"
 VOCABULARY_IDS = "vocabulary_ids"
 IS_STANDARD = "is_standard"
 IS_VALID = "is_valid"
+IS_CLASSIFICATION = "is_classification"
 
 REQUIRED_DATASETS = (
     CONCEPT_IDS,
@@ -73,6 +79,7 @@ REQUIRED_DATASETS = (
     VOCABULARY_IDS,
     IS_STANDARD,
     IS_VALID,
+    IS_CLASSIFICATION,
 )
 
 ATTR_SCHEMA_VERSION = "schema_version"
@@ -112,6 +119,13 @@ def get_required_attribute(attrs: h5py.AttributeManager, attr_name: str) -> str:
     if attr_name not in attrs:
         raise BundleCorruptionError(f"Bundle is missing required attribute '{attr_name}'.")
     return str(attrs[attr_name])
+
+
+def required_datasets(version: int) -> tuple[str, ...]:
+    """Datasets a bundle of schema *version* holds."""
+    if version >= CLASSIFICATION_SCHEMA_VERSION:
+        return REQUIRED_DATASETS
+    return tuple(name for name in REQUIRED_DATASETS if name != IS_CLASSIFICATION)
 
 
 def get_required_dataset(f: h5py.File, ds_name: str) -> h5py.Dataset:
@@ -228,6 +242,7 @@ class EmbeddingBatch:
     vocabulary_ids: list[str]
     is_standard: list[bool]
     is_valid: list[bool]
+    is_classification: list[bool]
 
 
 def stream_embedding_batches(
@@ -262,14 +277,15 @@ def stream_embedding_batches(
             vocabulary_ids=[r.vocabulary_id for r in batch_records],
             is_standard=[r.is_standard for r in batch_records],
             is_valid=[r.is_valid for r in batch_records],
+            is_classification=[r.is_classification for r in batch_records],
         )
 
 
 def validate_bundle(f: h5py.File) -> None:
     """Raise :class:`BundleCorruptionError` if *f* doesn't match the bundle schema."""
-    _schema_version(f.attrs)
+    datasets = required_datasets(_schema_version(f.attrs))
     missing_attrs = [a for a in REQUIRED_ATTRS if a not in f.attrs]
-    missing_datasets = [d for d in REQUIRED_DATASETS if d not in f]
+    missing_datasets = [d for d in datasets if d not in f]
     if missing_attrs or missing_datasets:
         raise BundleCorruptionError(
             f"Bundle '{f.filename}' does not match the expected schema. "
@@ -278,7 +294,7 @@ def validate_bundle(f: h5py.File) -> None:
         )
 
     row_count = int(get_required_attribute(f.attrs, ATTR_ROW_COUNT))
-    for ds_name in REQUIRED_DATASETS:
+    for ds_name in datasets:
         dataset = get_required_dataset(f, ds_name)
         if dataset.shape[0] != row_count:
             raise BundleCorruptionError(
@@ -369,6 +385,9 @@ def export_bundle(
         valid_ds = f.create_dataset(
             IS_VALID, shape=(n,), maxshape=(n,), dtype="bool", chunks=(chunk_rows,)
         )
+        classification_ds = f.create_dataset(
+            IS_CLASSIFICATION, shape=(n,), maxshape=(n,), dtype="bool", chunks=(chunk_rows,)
+        )
 
         cursor = 0
         for batch in tqdm(
@@ -384,6 +403,7 @@ def export_bundle(
             vocab_ds[cursor:end] = batch.vocabulary_ids
             standard_ds[cursor:end] = batch.is_standard
             valid_ds[cursor:end] = batch.is_valid
+            classification_ds[cursor:end] = batch.is_classification
             cursor = end
 
         if cursor < n:
@@ -590,6 +610,11 @@ def import_bundle(
         vocab_ds = get_required_dataset(f, VOCABULARY_IDS).asstr()
         standard_ds = get_required_dataset(f, IS_STANDARD)
         valid_ds = get_required_dataset(f, IS_VALID)
+        classification_ds = (
+            get_required_dataset(f, IS_CLASSIFICATION)
+            if IS_CLASSIFICATION in required_datasets(_schema_version(f.attrs))
+            else None
+        )
         n = meta.row_count
 
         def _batches():
@@ -600,6 +625,9 @@ def import_bundle(
                 vocabs = vocab_ds[start:end]
                 standards = standard_ds[start:end]
                 valids = valid_ds[start:end]
+                classifications = (
+                    classification_ds[start:end] if classification_ds is not None else None
+                )
                 records = [
                     ConceptEmbeddingRecord(
                         concept_id=int(cids[i]),
@@ -607,6 +635,9 @@ def import_bundle(
                         vocabulary_id=str(vocabs[i]),
                         is_standard=bool(standards[i]),
                         is_valid=bool(valids[i]),
+                        is_classification=bool(classifications[i])
+                        if classifications is not None
+                        else False,
                     )
                     for i in range(end - start)
                 ]

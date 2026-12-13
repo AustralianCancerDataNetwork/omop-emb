@@ -15,6 +15,7 @@ from omop_emb.utils.errors import StoreVersionError
 
 MIGRATE_COMMAND = "omop-emb migrate"
 VERSION_TABLE_PREFIX = "omop_emb_alembic_version"
+CDM_SESSIONS_EXTRA = "cdm_sessions"
 
 
 def _version_table(bind: Bindable) -> str:

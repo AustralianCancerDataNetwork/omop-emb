@@ -145,6 +145,7 @@ def upsert_embedding_rows(
             "vocabulary_id": stmt.excluded.vocabulary_id,
             "is_standard": stmt.excluded.is_standard,
             "is_valid": stmt.excluded.is_valid,
+            "is_classification": stmt.excluded.is_classification,
             EMBEDDING_COLUMN_NAME: getattr(stmt.excluded, EMBEDDING_COLUMN_NAME),
         },
     )
@@ -157,6 +158,7 @@ def upsert_embedding_rows(
                 "vocabulary_id": rec.vocabulary_id,
                 "is_standard": rec.is_standard,
                 "is_valid": rec.is_valid,
+                "is_classification": rec.is_classification,
                 EMBEDDING_COLUMN_NAME: emb.tolist(),
             }
             for rec, emb in zip(records, embeddings)
@@ -390,6 +392,7 @@ def query_concept_filter_metadata(
         embedding_table.vocabulary_id,
         embedding_table.is_standard,
         embedding_table.is_valid,
+        embedding_table.is_classification,
     )
     stmt = apply_concept_filter_where(
         stmt, inspect(embedding_table).columns, concept_filter, dialect=Dialect.DUCKDB

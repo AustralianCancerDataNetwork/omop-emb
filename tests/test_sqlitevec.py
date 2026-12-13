@@ -180,7 +180,9 @@ class TestSQLiteVecMetricTable:
         self, svec_backend: SQLiteVecEmbeddingBackend
     ):
         record = register_flat(svec_backend)
-        make_pre_cosine_table(svec_backend, record, CONCEPT_EMBEDDINGS)
+        make_pre_cosine_table(
+            svec_backend, record, CONCEPT_EMBEDDINGS, classification_column=True
+        )
         concept_ids = [r.concept_id for r in CONCEPT_RECORDS]
 
         svec_backend.rebuild_index(model_name=MODEL_NAME, index_config=FlatIndexConfig())
@@ -227,7 +229,9 @@ class TestSQLiteVecMetricTable:
     ):
         """A failure at any statement rolls everything back: original rows, no staging table."""
         record = register_flat(svec_backend)
-        make_pre_cosine_table(svec_backend, record, CONCEPT_EMBEDDINGS)
+        make_pre_cosine_table(
+            svec_backend, record, CONCEPT_EMBEDDINGS, classification_column=True
+        )
         table = record.storage_identifier
         seen = []
 
@@ -437,7 +441,12 @@ class TestSQLiteVecVacuum:
     def _rebuild_pre_cosine(self, tmp_path, **kwargs) -> SQLiteVecEmbeddingBackend:
         backend = self._file_backend(tmp_path)
         record = register_flat(backend, dimensions=64)
-        make_pre_cosine_table(backend, record, np.random.default_rng(0).normal(size=(600, 64)))
+        make_pre_cosine_table(
+            backend,
+            record,
+            np.random.default_rng(0).normal(size=(600, 64)),
+            classification_column=True,
+        )
         backend.rebuild_index(model_name=MODEL_NAME, index_config=FlatIndexConfig(), **kwargs)
         return backend
 

@@ -568,6 +568,7 @@ class PGVectorEmbeddingBackend(EmbeddingBackend[type[PGEmbeddingTable]]):
                 vocabulary_id=row[2] or "",
                 is_standard=bool(row[3]),
                 is_valid=bool(row[4]),
+                is_classification=bool(row[5]),
             )
             for row in rows
         }

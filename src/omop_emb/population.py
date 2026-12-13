@@ -198,6 +198,7 @@ def _iter_current_concepts(
             Concept.vocabulary_id,
             Concept.is_standard_expr().label("is_standard"),
             Concept.is_valid_expr().label("is_valid"),
+            Concept.is_classification_expr().label("is_classification"),
         )
     )
     with cdm_session_factory() as session:

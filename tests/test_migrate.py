@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 import sqlalchemy as sa
-from oa_configurator import ResolvedVectorStore
+from oa_configurator import ResolvedVectorStore, physical_schema_of, qualified
 from oa_configurator.migrations import (
+    MigrationError,
     SchemaRevisionError,
     current_revision,
     head_revision,
@@ -30,6 +31,7 @@ from omop_emb.model_registry.model_registry_orm import (
 from omop_emb.utils.errors import StoreVersionError
 
 from .conftest import (
+    CLASSIFICATION_ID,
     CONCEPT_EMBEDDINGS,
     CONCEPT_RECORDS,
     COSINE_SIMILARITY,
@@ -37,6 +39,7 @@ from .conftest import (
     QUERY_EMBEDDING,
     make_pre_cosine_table,
     make_pre_version_store,
+    register_flat,
     version_table_of,
 )
 
@@ -44,6 +47,12 @@ from .conftest import (
 def _migration_engine(store: ResolvedVectorStore) -> sa.Engine:
     """Engine on *store* that opens it at any schema revision."""
     return _writer_engine(store.backend_type, store.database)
+
+
+def stored_columns(engine: sa.Engine, table: str) -> set[str]:
+    """Column names of a sqlite-vec table."""
+    with engine.connect() as conn:
+        return {row[1] for row in conn.exec_driver_sql(f'PRAGMA table_info("{table}")')}
 
 
 def _registry_columns(engine: sa.Engine) -> set[str]:
@@ -104,12 +113,14 @@ def test_store_ahead_of_omop_emb_is_refused(resolved_store) -> None:
         open_vector_store_reader(resolved_store)
 
 
-def test_upgrade_brings_a_store_without_a_revision_to_the_current_one(pre_version_store) -> None:
+def test_upgrade_brings_a_store_without_a_revision_to_the_current_one(
+    pre_version_store, cdm_extras
+) -> None:
     engine = _migration_engine(pre_version_store)
     assert current_revision(migrate.SPEC, engine) is None
     assert pending(migrate.SPEC, engine) == history(migrate.SPEC)
 
-    upgrade(migrate.SPEC, engine)
+    upgrade(migrate.SPEC, engine, extras=cdm_extras)
 
     assert current_revision(migrate.SPEC, engine) == head_revision(migrate.SPEC)
     assert "storage_precision" in _registry_columns(engine)
@@ -130,18 +141,18 @@ def test_upgrade_brings_a_store_without_a_revision_to_the_current_one(pre_versio
         assert matches[0][0].concept_id == max(COSINE_SIMILARITY, key=COSINE_SIMILARITY.__getitem__)
 
 
-def test_upgrade_is_safe_to_repeat(pre_version_store) -> None:
+def test_upgrade_is_safe_to_repeat(pre_version_store, cdm_extras) -> None:
     engine = _migration_engine(pre_version_store)
 
-    upgrade(migrate.SPEC, engine)
-    upgrade(migrate.SPEC, engine)
+    upgrade(migrate.SPEC, engine, extras=cdm_extras)
+    upgrade(migrate.SPEC, engine, extras=cdm_extras)
 
     assert current_revision(migrate.SPEC, engine) == head_revision(migrate.SPEC)
     engine.dispose()
 
 
 def test_upgrade_recreates_a_table_whose_metric_differs_from_its_registry_row(
-    resolved_store,
+    resolved_store, cdm_extras
 ) -> None:
     with open_vector_store_writer(resolved_store) as backend:
         record = backend.register_model(
@@ -157,7 +168,7 @@ def test_upgrade_recreates_a_table_whose_metric_differs_from_its_registry_row(
         make_pre_version_store(backend.emb_engine)
 
     engine = _migration_engine(resolved_store)
-    upgrade(migrate.SPEC, engine)
+    upgrade(migrate.SPEC, engine, extras=cdm_extras)
 
     table = record.storage_identifier
     assert declared_metric(engine, table) == MetricType.L2
@@ -191,10 +202,10 @@ def test_version_table_is_named_after_the_store() -> None:
 
 @pytest.mark.pgvector
 @pytest.mark.integration
-def test_upgrade_adds_the_precision_column_on_postgres(pg_engine) -> None:
+def test_upgrade_adds_the_precision_column_on_postgres(pg_engine, cdm_extras) -> None:
     make_pre_version_store(pg_engine)
 
-    upgrade(migrate.SPEC, pg_engine)
+    upgrade(migrate.SPEC, pg_engine, extras=cdm_extras)
 
     assert "storage_precision" in _registry_columns(pg_engine)
     assert current_revision(migrate.SPEC, pg_engine) == head_revision(migrate.SPEC)
@@ -202,10 +213,104 @@ def test_upgrade_adds_the_precision_column_on_postgres(pg_engine) -> None:
 
 @pytest.mark.duckdbvss
 @pytest.mark.db_dialect
-def test_upgrade_adds_the_precision_column_on_duckdb(duckdbvss_engine) -> None:
+def test_upgrade_adds_the_precision_column_on_duckdb(duckdbvss_engine, cdm_extras) -> None:
     make_pre_version_store(duckdbvss_engine)
 
-    upgrade(migrate.SPEC, duckdbvss_engine)
+    upgrade(migrate.SPEC, duckdbvss_engine, extras=cdm_extras)
 
     assert "storage_precision" in _registry_columns(duckdbvss_engine)
     assert current_revision(migrate.SPEC, duckdbvss_engine) == head_revision(migrate.SPEC)
+
+
+def _store_at_first_revision(backend) -> str:
+    """Leave *backend*'s store as revision 0001 left it and return its embedding table's name.
+
+    The table has no ``is_classification`` column.
+    """
+    record = register_flat(backend)
+    backend.upsert_embeddings(
+        model_name=MODEL_NAME, records=CONCEPT_RECORDS, embeddings=CONCEPT_EMBEDDINGS
+    )
+    make_pre_cosine_table(backend, record, CONCEPT_EMBEDDINGS, metric=MetricType.COSINE)
+    stamp(migrate.SPEC, backend.emb_engine, "0001")
+    return record.storage_identifier
+
+
+def _classification_flags(backend) -> dict[int, bool]:
+    stored = backend.get_concept_filter_metadata(
+        model_name=MODEL_NAME, concept_ids=[record.concept_id for record in CONCEPT_RECORDS]
+    )
+    return {concept_id: record.is_classification for concept_id, record in stored.items()}
+
+
+def test_upgrade_adds_the_classification_column_and_fills_it_from_the_cdm(
+    resolved_store, cdm_extras
+) -> None:
+    with open_vector_store_writer(resolved_store) as backend:
+        table = _store_at_first_revision(backend)
+        assert "is_classification" not in stored_columns(backend.emb_engine, table)
+
+    engine = _migration_engine(resolved_store)
+    upgrade(migrate.SPEC, engine, extras=cdm_extras)
+    engine.dispose()
+
+    with open_vector_store_writer(resolved_store) as backend:
+        assert current_revision(migrate.SPEC, backend.emb_engine) == "0002"
+        assert backend.get_embedding_count(model_name=MODEL_NAME) == len(CONCEPT_RECORDS)
+        assert _classification_flags(backend) == {
+            record.concept_id: record.concept_id == CLASSIFICATION_ID for record in CONCEPT_RECORDS
+        }
+        assert declared_metric(backend.emb_engine, table) == MetricType.COSINE
+
+
+def test_classification_revision_needs_the_cdm_and_changes_nothing_without_it(
+    resolved_store,
+) -> None:
+    with open_vector_store_writer(resolved_store) as backend:
+        table = _store_at_first_revision(backend)
+
+    engine = _migration_engine(resolved_store)
+    with pytest.raises(MigrationError, match=migrate.CDM_SESSIONS_EXTRA):
+        upgrade(migrate.SPEC, engine)
+
+    assert current_revision(migrate.SPEC, engine) == "0001"
+    assert "is_classification" not in stored_columns(engine, table)
+    engine.dispose()
+
+
+def _upgrade_adds_and_fills_classification(backend, cdm_extras) -> None:
+    record = register_flat(backend)
+    backend.upsert_embeddings(
+        model_name=MODEL_NAME, records=CONCEPT_RECORDS, embeddings=CONCEPT_EMBEDDINGS
+    )
+    table = qualified(
+        backend.emb_engine,
+        record.storage_identifier,
+        physical_schema=physical_schema_of(backend.emb_engine),
+    )
+    with backend.emb_engine.begin() as connection:
+        connection.exec_driver_sql(f"ALTER TABLE {table} DROP COLUMN is_classification")
+    stamp(migrate.SPEC, backend.emb_engine, "0001")
+    backend._table_cache.clear()
+
+    upgrade(migrate.SPEC, backend.emb_engine, extras=cdm_extras)
+
+    assert _classification_flags(backend) == {
+        stored.concept_id: stored.concept_id == CLASSIFICATION_ID for stored in CONCEPT_RECORDS
+    }
+
+
+@pytest.mark.pgvector
+@pytest.mark.integration
+def test_upgrade_adds_and_fills_the_classification_column_on_postgres(
+    pg_backend, cdm_extras
+) -> None:
+    _upgrade_adds_and_fills_classification(pg_backend, cdm_extras)
+
+
+@pytest.mark.duckdbvss
+@pytest.mark.db_dialect
+def test_upgrade_adds_and_fills_the_classification_column_on_duckdb(
+    duckdbvss_backend, cdm_extras
+) -> None:
+    _upgrade_adds_and_fills_classification(duckdbvss_backend, cdm_extras)

@@ -16,9 +16,12 @@ runner = CliRunner()
 
 
 @pytest.fixture
-def use_store(monkeypatch):
+def use_store(monkeypatch, cdm_extras):
     def use(resolved) -> None:
         monkeypatch.setattr(cli_migrate, "resolve_omop_vector_store", lambda: resolved)
+        monkeypatch.setattr(
+            cli_migrate, "open_cdm_sessions", cdm_extras[migrate.CDM_SESSIONS_EXTRA]
+        )
 
     return use
 

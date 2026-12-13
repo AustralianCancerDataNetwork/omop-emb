@@ -7,6 +7,7 @@ with no FAISS dependency.
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from datetime import datetime
 from pathlib import Path
 
@@ -31,11 +32,21 @@ _PROVIDER = "ollama"
 
 
 def _populate(
-    backend: SQLiteVecEmbeddingBackend, *, dim: int, ids: list[int], vecs: np.ndarray
+    backend: SQLiteVecEmbeddingBackend,
+    *,
+    dim: int,
+    ids: list[int],
+    vecs: np.ndarray,
+    classification_ids: Collection[int] = (),
 ) -> None:
     records = [
         ConceptEmbeddingRecord(
-            concept_id=i, domain_id="Drug", vocabulary_id="RxNorm", is_standard=True, is_valid=True
+            concept_id=i,
+            domain_id="Drug",
+            vocabulary_id="RxNorm",
+            is_standard=True,
+            is_valid=True,
+            is_classification=i in classification_ids,
         )
         for i in ids
     ]
@@ -378,6 +389,27 @@ def _bundle(tmp_path) -> Path:
     return bundle_path
 
 
+def _classified_bundle(tmp_path) -> Path:
+    """A bundle of concepts 1 and 2 where only 2 is a classification concept."""
+    backend = make_svec_backend()
+    _populate(
+        backend,
+        dim=2,
+        ids=[1, 2],
+        vecs=np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32),
+        classification_ids={2},
+    )
+    _, bundle_path = embedding_bundle.export_bundle(
+        backend=backend, model_name=_MODEL, output_dir=tmp_path
+    )
+    return bundle_path
+
+
+def _classification_flags(backend: SQLiteVecEmbeddingBackend) -> dict[int, bool]:
+    stored = backend.get_concept_filter_metadata(model_name=_MODEL, concept_ids=[1, 2])
+    return {concept_id: record.is_classification for concept_id, record in stored.items()}
+
+
 def _as_v1(bundle_path: Path, *, metric_type: str, index_config: dict | None = None) -> None:
     """Rewrite a bundle's attributes the way schema version 1 wrote them."""
     with h5py.File(bundle_path, "a") as f:
@@ -398,10 +430,36 @@ _HNSW_L2 = {
 
 @pytest.mark.unit
 class TestBundleSchemaVersions:
-    def test_export_writes_version_2_without_metric(self, tmp_path):
+    def test_export_writes_version_3_without_metric(self, tmp_path):
         with h5py.File(_bundle(tmp_path)) as f:
-            assert f.attrs[embedding_bundle.ATTR_SCHEMA_VERSION] == 2
+            assert f.attrs[embedding_bundle.ATTR_SCHEMA_VERSION] == 3
             assert embedding_bundle.ATTR_V1_METRIC_TYPE not in f.attrs
+
+    def test_classification_flag_round_trips(self, tmp_path):
+        bundle_path = _classified_bundle(tmp_path)
+
+        target = make_svec_backend()
+        embedding_bundle.import_bundle(backend=target, h5_path=bundle_path)
+
+        assert _classification_flags(target) == {1: False, 2: True}
+
+    def test_version_2_bundle_imports_without_the_flag(self, tmp_path):
+        bundle_path = _classified_bundle(tmp_path)
+        with h5py.File(bundle_path, "a") as f:
+            f.attrs[embedding_bundle.ATTR_SCHEMA_VERSION] = 2
+            del f[embedding_bundle.IS_CLASSIFICATION]
+
+        target = make_svec_backend()
+        embedding_bundle.import_bundle(backend=target, h5_path=bundle_path)
+
+        assert _classification_flags(target) == {1: False, 2: False}
+
+    def test_version_3_bundle_without_the_flag_raises(self, tmp_path):
+        bundle_path = _classified_bundle(tmp_path)
+        with h5py.File(bundle_path, "a") as f:
+            del f[embedding_bundle.IS_CLASSIFICATION]
+        with pytest.raises(embedding_bundle.BundleCorruptionError, match="is_classification"):
+            embedding_bundle.import_bundle(backend=make_svec_backend(), h5_path=bundle_path)
 
     def test_version_1_flat_bundle_imports(self, tmp_path):
         bundle_path = _bundle(tmp_path)
@@ -440,8 +498,8 @@ class TestBundleSchemaVersions:
     def test_unsupported_schema_version_raises(self, tmp_path):
         bundle_path = _bundle(tmp_path)
         with h5py.File(bundle_path, "a") as f:
-            f.attrs[embedding_bundle.ATTR_SCHEMA_VERSION] = 3
-        with pytest.raises(embedding_bundle.UnsupportedBundleVersionError, match="version 3"):
+            f.attrs[embedding_bundle.ATTR_SCHEMA_VERSION] = 4
+        with pytest.raises(embedding_bundle.UnsupportedBundleVersionError, match="version 4"):
             embedding_bundle.import_bundle(backend=make_svec_backend(), h5_path=bundle_path)
 
 

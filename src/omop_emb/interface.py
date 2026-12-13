@@ -992,7 +992,7 @@ class EmbeddingWriterInterface(EmbeddingReaderInterface[EmbeddingBackend]):
         concept_meta : Mapping[int, Row]
             CDM rows keyed by concept_id, as returned by
             ``get_concepts_without_embedding``.  Used to populate
-            domain_id, vocabulary_id, is_standard, and is_valid.
+            domain_id, vocabulary_id, is_standard, is_valid, and is_classification.
 
         Returns
         -------
@@ -1012,6 +1012,9 @@ class EmbeddingWriterInterface(EmbeddingReaderInterface[EmbeddingBackend]):
                 vocabulary_id=concept_meta[cid].vocabulary_id if cid in concept_meta else "",
                 is_standard=bool(concept_meta[cid].is_standard) if cid in concept_meta else False,
                 is_valid=bool(concept_meta[cid].is_valid) if cid in concept_meta else True,
+                is_classification=(
+                    bool(concept_meta[cid].is_classification) if cid in concept_meta else False
+                ),
             )
             for cid in concept_ids
         ]

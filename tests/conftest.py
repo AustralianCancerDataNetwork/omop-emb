@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
+from datetime import date
 from typing import Any, Self
 
 import numpy as np
@@ -23,6 +25,8 @@ from oa_configurator import (
     qualified,
 )
 from oa_configurator.migrations import version_table_name
+from omop_alchemy.cdm.model.vocabulary import Concept
+from omop_alchemy.cross_database import cdm_sessionmaker
 
 from omop_emb import migrate
 from omop_emb.backends.base_backend import (
@@ -31,6 +35,7 @@ from omop_emb.backends.base_backend import (
     EmbeddingStoreReader,
     open_vector_store_writer,
 )
+from omop_emb.backends.db_utils import table_for
 from omop_emb.backends.index_config import FlatIndexConfig
 from omop_emb.backends.sqlitevec import SQLiteVecEmbeddingBackend
 from omop_emb.backends.sqlitevec.sqlitevec_backend import _load_sqlite_vec
@@ -144,6 +149,7 @@ HYPERTENSION_ID = 1
 DIABETES_ID = 2
 ASPIRIN_ID = 3
 NON_STANDARD_ID = 4
+CLASSIFICATION_ID = DIABETES_ID
 
 CONCEPT_RECORDS: tuple[ConceptEmbeddingRecord, ...] = (
     ConceptEmbeddingRecord(
@@ -159,6 +165,7 @@ CONCEPT_RECORDS: tuple[ConceptEmbeddingRecord, ...] = (
         vocabulary_id="SNOMED",
         is_standard=True,
         is_valid=True,
+        is_classification=True,
     ),
     ConceptEmbeddingRecord(
         concept_id=ASPIRIN_ID,
@@ -431,10 +438,22 @@ def registered_model(store: Any, model_name: str) -> EmbeddingModelRecord:
 
 
 def make_pre_cosine_table(
-    backend: EmbeddingBackend[Any], record: EmbeddingModelRecord, vectors: np.ndarray
+    backend: EmbeddingBackend[Any],
+    record: EmbeddingModelRecord,
+    vectors: np.ndarray,
+    metric: MetricType | None = None,
+    *,
+    classification_column: bool = False,
 ) -> None:
-    """Replace the storage table with one created without a declared metric."""
+    """Replace the storage table with one created before models carried a metric.
+
+    The table declares no metric unless *metric* is given. It lacks the
+    ``is_classification`` column unless *classification_column* is set.
+    """
     table = record.storage_identifier
+    declared = f" distance_metric={metric.value}" if metric else ""
+    extra_ddl = "is_classification BOOLEAN METADATA DEFAULT 0, " if classification_column else ""
+    extra_column, extra_value = (", is_classification", ", 0") if classification_column else ("", "")
     with backend.emb_engine.begin() as conn:
         conn.execute(sa.text(ddl_drop_vec0(table)))
         conn.execute(
@@ -442,18 +461,64 @@ def make_pre_cosine_table(
                 f'CREATE VIRTUAL TABLE "{table}" USING vec0(concept_id INTEGER PRIMARY KEY, '
                 "domain_id TEXT METADATA, vocabulary_id TEXT METADATA, "
                 "is_standard BOOLEAN METADATA, is_valid BOOLEAN METADATA DEFAULT 1, "
-                f"embedding FLOAT[{vectors.shape[1]}])"
+                f"{extra_ddl}embedding FLOAT[{vectors.shape[1]}]{declared})"
             )
         )
         for i, vector in enumerate(vectors, start=1):
             conn.execute(
                 sa.text(
-                    f'INSERT INTO "{table}"(concept_id, domain_id, vocabulary_id, is_standard, is_valid, embedding) '
-                    "VALUES (:i, 'Condition', 'SNOMED', 1, 1, :v)"
+                    f'INSERT INTO "{table}"(concept_id, domain_id, vocabulary_id, is_standard, is_valid'
+                    f"{extra_column}, embedding) "
+                    f"VALUES (:i, 'Condition', 'SNOMED', 1, 1{extra_value}, :v)"
                 ),
                 {"i": i, "v": vector.astype(np.float32).tobytes()},
             )
     backend._table_cache.clear()
+
+
+def concept_row(concept_id: int, **overrides: Any) -> dict[str, Any]:
+    """Values of one CDM ``concept`` row, a valid standard Condition by default."""
+    values: dict[str, Any] = {
+        "concept_id": concept_id,
+        "concept_name": f"Concept {concept_id}",
+        "domain_id": "Condition",
+        "vocabulary_id": "SNOMED",
+        "concept_class_id": "Clinical Finding",
+        "standard_concept": "S",
+        "concept_code": str(concept_id),
+        "valid_start_date": date(2020, 1, 1),
+        "valid_end_date": date(2099, 12, 31),
+        "invalid_reason": None,
+    }
+    values.update(overrides)
+    return values
+
+
+@pytest.fixture
+def cdm_extras() -> Iterator[dict[str, Callable[[], AbstractContextManager[Any]]]]:
+    """Revision extras that open a CDM where only ``CLASSIFICATION_ID`` is a classification concept."""
+    cdm = sqlite_cdm_database()
+    engine, _ = cdm.create_engines()
+    table_for(Concept).create(engine)
+    with engine.begin() as connection:
+        connection.execute(
+            sa.insert(Concept),
+            [
+                concept_row(
+                    concept_id,
+                    standard_concept="C" if concept_id == CLASSIFICATION_ID else "S",
+                )
+                for concept_id in (HYPERTENSION_ID, DIABETES_ID, ASPIRIN_ID, NON_STANDARD_ID)
+            ],
+        )
+    sessions = cdm_sessionmaker(cdm, primary=engine, vocab=engine)
+
+    @contextmanager
+    def open_sessions():
+        yield sessions
+
+    yield {migrate.CDM_SESSIONS_EXTRA: open_sessions}
+    engine.dispose()
 
 
 def version_table_of(bind: sa.Engine | sa.Connection) -> str:

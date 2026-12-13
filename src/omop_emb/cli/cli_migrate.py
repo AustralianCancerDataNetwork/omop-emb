@@ -10,8 +10,8 @@ from oa_configurator.migrations import build_migration_app
 from sqlalchemy import Engine
 
 from omop_emb.backends.base_backend import _writer_engine
-from omop_emb.config import resolve_omop_vector_store
-from omop_emb.migrate import MIGRATE_COMMAND, SPEC
+from omop_emb.config import open_cdm_sessions, resolve_omop_vector_store
+from omop_emb.migrate import CDM_SESSIONS_EXTRA, MIGRATE_COMMAND, SPEC
 from omop_emb.model_registry.model_registry_orm import store_is_new
 
 _LEGACY_FAISS_METADATA = "metadata.npz"
@@ -28,6 +28,7 @@ app = build_migration_app(
     open_engine=_open_engine,
     command=MIGRATE_COMMAND,
     is_new=store_is_new,
+    extras=lambda: {CDM_SESSIONS_EXTRA: open_cdm_sessions},
     include_new=True,
 )
 

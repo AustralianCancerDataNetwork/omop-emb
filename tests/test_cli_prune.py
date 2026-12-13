@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import date
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
@@ -24,6 +23,7 @@ from omop_emb.config import IndexType, MetricType
 
 from .conftest import (
     EMBEDDING_DIM,
+    concept_row,
     duckdbvss_resolved_vector_store,
     registered_model,
     sqlite_cdm_database,
@@ -32,23 +32,6 @@ from .conftest import (
 
 MODEL = "test-model:v1"
 runner = CliRunner()
-
-
-def _concept(concept_id: int, **overrides):
-    values = {
-        "concept_id": concept_id,
-        "concept_name": f"Concept {concept_id}",
-        "domain_id": "Condition",
-        "vocabulary_id": "SNOMED",
-        "concept_class_id": "Clinical Finding",
-        "standard_concept": "S",
-        "concept_code": str(concept_id),
-        "valid_start_date": date(2020, 1, 1),
-        "valid_end_date": date(2099, 12, 31),
-        "invalid_reason": None,
-    }
-    values.update(overrides)
-    return values
 
 
 @pytest.fixture
@@ -79,7 +62,7 @@ def pruning_setup(tmp_path, monkeypatch):
     with engine.begin() as connection:
         connection.execute(
             insert(Concept),
-            [_concept(1), _concept(2, invalid_reason="D", standard_concept=None)],
+            [concept_row(1), concept_row(2, invalid_reason="D", standard_concept=None)],
         )
 
     @contextmanager
@@ -341,7 +324,7 @@ def indexed_population(tmp_path, monkeypatch, request):
     try:
         table_for(Concept).create(engine)
         with engine.begin() as connection:
-            connection.execute(insert(Concept), [_concept(i) for i in range(1, 9)])
+            connection.execute(insert(Concept), [concept_row(i) for i in range(1, 9)])
 
         with open_vector_store_writer(store) as backend:
             rebuild = Mock(wraps=backend.rebuild_index)

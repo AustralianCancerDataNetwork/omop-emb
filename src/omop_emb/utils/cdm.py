@@ -31,6 +31,7 @@ def concept_embedding_projection() -> Select:
         Concept.invalid_reason,
         Concept.is_standard_expr().label("is_standard"),
         Concept.is_valid_expr().label("is_valid"),
+        Concept.is_classification_expr().label("is_classification"),
     )
 
 

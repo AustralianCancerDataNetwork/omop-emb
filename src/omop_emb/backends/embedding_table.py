@@ -32,6 +32,7 @@ CONCEPT_METADATA_COLUMNS: tuple[EmbeddingColumnSpec, ...] = (
     EmbeddingColumnSpec("vocabulary_id", String, "TEXT METADATA"),
     EmbeddingColumnSpec("is_standard", Boolean, "BOOLEAN METADATA"),
     EmbeddingColumnSpec("is_valid", Boolean, "BOOLEAN METADATA DEFAULT 1"),
+    EmbeddingColumnSpec("is_classification", Boolean, "BOOLEAN METADATA DEFAULT 0"),
 )
 
 EMBEDDING_COLUMN_NAME = "embedding"
@@ -74,6 +75,8 @@ class ConceptEmbeddingRecord:
         Value derived from ``Concept.is_standard_expr()``.
     is_valid : bool
         Value derived from ``Concept.is_valid_expr()``.
+    is_classification : bool
+        Value derived from ``Concept.is_classification_expr()``.
     """
 
     concept_id: int
@@ -81,14 +84,16 @@ class ConceptEmbeddingRecord:
     vocabulary_id: str
     is_standard: bool
     is_valid: bool
+    is_classification: bool = False
 
     def matches_cdm_row(self, row: Any) -> bool:
-        """Whether row's domain, vocabulary, standardness and validity equal this record's.
+        """Whether row's domain, vocabulary, standardness, validity and classification equal this record's.
 
         Parameters
         ----------
         row : Any
-            CDM concept row with ``domain_id``, ``vocabulary_id``, ``is_standard`` and ``is_valid``.
+            CDM concept row with ``domain_id``, ``vocabulary_id``, ``is_standard``,
+            ``is_valid`` and ``is_classification``.
 
         Returns
         -------
@@ -99,6 +104,7 @@ class ConceptEmbeddingRecord:
             and str(row.vocabulary_id) == self.vocabulary_id
             and bool(row.is_standard) == self.is_standard
             and bool(row.is_valid) == self.is_valid
+            and bool(row.is_classification) == self.is_classification
         )
 
 
@@ -127,6 +133,10 @@ class ConceptEmbeddingMixin:
         Source vocabulary (e.g. ``'SNOMED'``, ``'RxNorm'``).
     is_standard : bool
         Value derived from ``Concept.is_standard_expr()``.
+    is_valid : bool
+        Value derived from ``Concept.is_valid_expr()``.
+    is_classification : bool
+        Value derived from ``Concept.is_classification_expr()``.
     """
 
     concept_id = mapped_column(Integer, primary_key=True)
@@ -134,6 +144,7 @@ class ConceptEmbeddingMixin:
     vocabulary_id = mapped_column(String, nullable=False)
     is_standard = mapped_column(Boolean, nullable=False)
     is_valid = mapped_column(Boolean, nullable=False, server_default="true")
+    is_classification = mapped_column(Boolean, nullable=False, server_default="false")
 
 
 class PGEmbeddingTable(ConceptEmbeddingMixin, EmbeddingTableBase):

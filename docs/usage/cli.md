@@ -326,7 +326,7 @@ omop-emb maintenance prune-embeddings --model <NAME> [OPTIONS]
 
 Stream all embeddings for one model from the primary backend into a single, self-describing HDF5 bundle (raw vectors, never normalized, plus concept metadata). This is the lossless source of truth for backup/restore and for migrating raw embeddings to another backend (see `import`). Peak memory stays close to one batch's worth regardless of table size.
 
-Stored vectors carry no metric. A model locked to one (HNSW, or sqlite-vec) carries it inside its `index_config`, and a backend that does not lock FLAT models (pgvector) drops it on import. Bundles are written as schema version 2. Version 1 bundles, which also stored a `metric_type`, still import. Export opens the store read-only. The output filename is derived from the model's storage identifier, not a literal path you choose.
+Stored vectors carry no metric. A model locked to one (HNSW, or sqlite-vec) carries it inside its `index_config`, and a backend that does not lock FLAT models (pgvector) drops it on import. Bundles are written as schema version 3, which stores the `is_classification` flag. Version 1 bundles, which also stored a `metric_type`, and version 2 bundles, which have no flag, still import. A version 1 or 2 bundle imports every concept as not a classification concept. Export opens the store read-only. The output filename is derived from the model's storage identifier, not a literal path you choose.
 
 ```bash
 omop-emb maintenance export --model <NAME> --output-dir <DIR> [OPTIONS]
@@ -479,10 +479,20 @@ omop-emb migrate upgrade [--to REVISION] [--dry-run]
 | `--to` | latest revision | Revision to stop at. |
 | `--dry-run` | `False` | List the revisions that would run and change nothing. |
 
-A store nothing has been created in yet is recorded at the latest revision without running any. Revision `0001` brings a store created before revisions were recorded to the baseline schema.
+A store nothing has been created in yet is recorded at the latest revision without running any.
+
+#### Revisions
+
+##### `0001` Baseline schema
+
+Brings a store created before revisions were recorded to the baseline schema.
 
 1. It adds the `storage_precision` column to the registry when it is missing.
 2. On sqlite-vec it recreates each table that declares another metric than its registry row, from the stored vectors. A row that records no metric takes the metric its table declares, or cosine when the table declares none.
+
+##### `0002` Classification column
+
+Adds the `is_classification` column to every embedding table and marks the stored concepts that the CDM records as classification concepts. It reads the CDM named by `cdm_db` in the omop-emb configuration, which is the only revision that needs it. If the CDM cannot be opened, the upgrade stops before changing the store and the earlier revisions stay applied, so it can be run again once the CDM is reachable. sqlite-vec tables are recreated from their stored vectors, and on DuckDB the new column allows nulls, which count as false.
 
 ---
 

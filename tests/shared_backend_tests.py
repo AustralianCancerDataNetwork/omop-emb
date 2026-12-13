@@ -7,6 +7,7 @@ under test. Queries use the cosine metric, the one metric every backend supports
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -20,6 +21,7 @@ from omop_emb.utils.errors import ModelRegistrationConflictError
 
 from .conftest import (
     ASPIRIN_ID,
+    CLASSIFICATION_ID,
     CONCEPT_EMBEDDINGS,
     CONCEPT_RECORDS,
     COSINE_SIMILARITY,
@@ -144,6 +146,23 @@ class SharedBackendTests:
             model_name=MODEL_NAME,
         )
         assert count == len(CONCEPT_RECORDS)
+
+    def test_upsert_stores_and_updates_the_classification_flag(self, backend: EmbeddingBackend):
+        upsert_all(backend)
+        ids = [record.concept_id for record in CONCEPT_RECORDS]
+
+        stored = backend.get_concept_filter_metadata(model_name=MODEL_NAME, concept_ids=ids)
+        assert {cid: record.is_classification for cid, record in stored.items()} == {
+            cid: cid == CLASSIFICATION_ID for cid in ids
+        }
+
+        backend.upsert_embeddings(
+            model_name=MODEL_NAME,
+            records=[replace(record, is_classification=False) for record in CONCEPT_RECORDS],
+            embeddings=CONCEPT_EMBEDDINGS,
+        )
+        stored = backend.get_concept_filter_metadata(model_name=MODEL_NAME, concept_ids=ids)
+        assert not any(record.is_classification for record in stored.values())
 
     def test_get_embeddings_by_concept_ids_returns_float32_arrays(self, backend: EmbeddingBackend):
         upsert_all(backend)

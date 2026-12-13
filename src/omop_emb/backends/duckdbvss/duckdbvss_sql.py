@@ -19,7 +19,6 @@ from collections.abc import Sequence
 import numpy as np
 from numpy import ndarray
 from oa_configurator import (
-    Dialect,
     Role,
     guard_schema_provenance_for,
     physical_schema_of,
@@ -33,6 +32,7 @@ from sqlalchemy import (
     Row,
     Select,
     Table,
+    delete,
     func,
     inspect,
     select,
@@ -51,6 +51,7 @@ except ImportError as _e:
     ) from _e
 
 from omop_alchemy.cdm.query import ConceptFilter
+from omop_alchemy.statements import in_values
 
 from omop_emb.backends.base_backend import ConceptEmbeddingRecord
 from omop_emb.backends.db_utils import apply_concept_filter_where, table_for
@@ -178,15 +179,9 @@ def delete_embedding_rows(
     ``Session.execute`` is typed ``Result``; a DML statement returns a ``CursorResult``,
     which carries ``rowcount``.
     """
-    from sqlalchemy import delete
-
-    from omop_emb.backends.db_utils import in_values
-
     columns = inspect(embedding_table).columns
     result = session.execute(
-        delete(embedding_table).where(
-            in_values(columns.concept_id, concept_ids, dialect=Dialect.DUCKDB)
-        )
+        delete(embedding_table).where(in_values(columns.concept_id, concept_ids))
     )
     return int(typing.cast(CursorResult[typing.Any], result).rowcount)
 
@@ -220,12 +215,10 @@ def query_embeddings_by_ids(
     concept_ids: Sequence[int],
 ) -> dict[int, ndarray]:
     """Fetch float32 embedding vectors for concept_ids, keyed by concept ID; absent IDs are omitted."""
-    from omop_emb.backends.db_utils import in_values
-
     columns = inspect(embedding_table).columns
     rows = session.execute(
         select(columns.concept_id, columns[EMBEDDING_COLUMN_NAME]).where(
-            in_values(columns.concept_id, concept_ids, dialect=Dialect.DUCKDB)
+            in_values(columns.concept_id, concept_ids)
         )
     ).all()
     return {int(row[0]): np.asarray(row[1], dtype=np.float32) for row in rows}
@@ -324,9 +317,7 @@ def _build_knn_stmt(
         # VSS only rewrites a distance-only ORDER BY into an HNSW index scan.
         stmt = stmt.order_by(embedding_table.concept_id)
     if concept_filter is not None:
-        stmt = apply_concept_filter_where(
-            stmt, inspect(embedding_table).columns, concept_filter, dialect=Dialect.DUCKDB
-        )
+        stmt = apply_concept_filter_where(stmt, inspect(embedding_table).columns, concept_filter)
     return stmt
 
 
@@ -374,9 +365,7 @@ def query_concept_ids_matching_filter(
 ) -> set[int]:
     """Return every ``concept_id`` satisfying *concept_filter*."""
     stmt = select(embedding_table.concept_id)
-    stmt = apply_concept_filter_where(
-        stmt, inspect(embedding_table).columns, concept_filter, dialect=Dialect.DUCKDB
-    )
+    stmt = apply_concept_filter_where(stmt, inspect(embedding_table).columns, concept_filter)
     rows = session.execute(stmt).all()
     return {int(row[0]) for row in rows}
 
@@ -396,9 +385,7 @@ def query_concept_filter_metadata(
         embedding_table.is_valid,
         embedding_table.is_classification,
     )
-    stmt = apply_concept_filter_where(
-        stmt, inspect(embedding_table).columns, concept_filter, dialect=Dialect.DUCKDB
-    )
+    stmt = apply_concept_filter_where(stmt, inspect(embedding_table).columns, concept_filter)
     return session.execute(stmt).all()
 
 

@@ -20,13 +20,13 @@ from collections.abc import Sequence
 import numpy as np
 from numpy import ndarray
 from oa_configurator import (
-    Dialect,
     Role,
     guard_schema_provenance_for,
     physical_schema_of,
     qualified,
 )
 from omop_alchemy.cdm.query import ConceptFilter
+from omop_alchemy.statements import in_values
 from sqlalchemy import (
     CursorResult,
     Engine,
@@ -48,7 +48,7 @@ from sqlalchemy.schema import DropTable
 from sqlalchemy.sql.elements import ColumnElement
 
 from omop_emb.backends.base_backend import ConceptEmbeddingRecord
-from omop_emb.backends.db_utils import apply_concept_filter_where, in_values, table_for
+from omop_emb.backends.db_utils import apply_concept_filter_where, table_for
 from omop_emb.backends.embedding_table import (
     EMBEDDING_COLUMN_NAME,
     ConceptEmbeddingMixin,
@@ -338,7 +338,7 @@ def query_embeddings_by_ids(
     column = inspect(embedding_table).columns
     rows = session.execute(
         select(column.concept_id, column[EMBEDDING_COLUMN_NAME]).where(
-            in_values(column.concept_id, concept_ids, dialect=Dialect.POSTGRESQL)
+            in_values(column.concept_id, concept_ids)
         )
     ).all()
     return {int(row[0]): _as_float32_array(row[1]) for row in rows}
@@ -356,9 +356,7 @@ def delete_embedding_rows(
     """
     column = inspect(embedding_table).columns
     result = session.execute(
-        delete(embedding_table).where(
-            in_values(column.concept_id, concept_ids, dialect=Dialect.POSTGRESQL)
-        )
+        delete(embedding_table).where(in_values(column.concept_id, concept_ids))
     )
     return int(typing.cast(CursorResult[typing.Any], result).rowcount)
 
@@ -452,7 +450,6 @@ def query_nearest_concept_ids(
             stmt,
             inspect(embedding_table).columns,
             concept_filter,
-            dialect=Dialect.POSTGRESQL,
             inline_single_domain=inline_single_domain,
         )
 
@@ -483,9 +480,7 @@ def query_concept_ids_matching_filter(
 ) -> set[int]:
     """Return every ``concept_id`` satisfying *concept_filter*."""
     stmt = select(embedding_table.concept_id)
-    stmt = apply_concept_filter_where(
-        stmt, inspect(embedding_table).columns, concept_filter, dialect=Dialect.POSTGRESQL
-    )
+    stmt = apply_concept_filter_where(stmt, inspect(embedding_table).columns, concept_filter)
     rows = session.execute(stmt).all()
     return {int(row[0]) for row in rows}
 
@@ -509,9 +504,7 @@ def query_concept_filter_metadata(
         embedding_table.is_valid,
         embedding_table.is_classification,
     )
-    stmt = apply_concept_filter_where(
-        stmt, inspect(embedding_table).columns, concept_filter, dialect=Dialect.POSTGRESQL
-    )
+    stmt = apply_concept_filter_where(stmt, inspect(embedding_table).columns, concept_filter)
     return session.execute(stmt).all()
 
 

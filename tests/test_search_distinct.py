@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from omop_emb.backends.base_backend import search_distinct
+from omop_emb.backends.base_backend import search_distinct, search_nearest
 from omop_emb.utils.embedding_utils import NearestConceptMatch
 
 pytestmark = pytest.mark.unit
@@ -96,3 +96,35 @@ def test_stops_at_the_maximum_fetch_size():
     result = search_distinct(fixed_search(rows, calls), queries(1), 3, max_fetch=8)
     assert ids(result) == [[0]]
     assert [limit for _, limit in calls] == [6, 8]
+
+
+def test_an_excluded_match_is_removed_before_collapsing():
+    """Query 1 is the standard member of its group, so its name stays once through the twin."""
+    rows = [[match(1, 1.0, standard=True), match(2, 1.0), match(3, 0.9), match(4, 0.8)]]
+
+    assert ids(search_distinct(fixed_search(rows, []), queries(1), 3, exclude_ids=[1])) == [[2, 3, 4]]
+    assert ids(search_distinct(fixed_search(rows, []), queries(1), 3)) == [[1, 3, 4]]
+
+
+def test_exclusion_does_not_end_the_search_early():
+    rows = [[match(1, 1.0)] + [match(i, 1.0 - i / 100) for i in range(2, 20)]]
+    calls: list[tuple[int, int]] = []
+
+    result = search_distinct(fixed_search(rows, calls), queries(1), 3, exclude_ids=[1])
+
+    assert ids(result) == [[2, 3, 4]]
+
+
+def test_nearest_without_distinct_fetches_one_extra_to_replace_the_excluded_match():
+    rows = [[match(1, 1.0), match(2, 0.9), match(3, 0.8)]]
+    calls: list[tuple[int, int]] = []
+
+    result = search_nearest(fixed_search(rows, calls), queries(1), 2, exclude_ids=[1])
+
+    assert ids(result) == [[2, 3]]
+    assert calls == [(1, 3)]
+
+
+def test_nearest_needs_one_excluded_id_per_query():
+    with pytest.raises(ValueError, match="one concept ID per query"):
+        search_nearest(fixed_search([[], []], []), queries(2), 1, exclude_ids=[1])

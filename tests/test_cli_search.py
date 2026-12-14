@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from types import SimpleNamespace
+from typing import Any
 
 from oa_configurator import ConfigurationError
+from omop_alchemy.cdm.query import ConceptFilter
 
 from omop_emb.cli import cli_embeddings
 
@@ -41,3 +43,43 @@ def test_search_skips_enrichment_when_cdm_is_unconfigured(monkeypatch):
 
     assert search_args["cdm_sessions"] is None
     assert search_args["distinct"] is False
+
+
+def test_include_classification_reaches_the_concept_filter(monkeypatch):
+    captured = {}
+
+    class FakeReader:
+        def __init__(self, **_kwargs):
+            pass
+
+        def get_nearest_concepts_from_query_texts(self, **kwargs):
+            captured.update(kwargs)
+            return ((),)
+
+    monkeypatch.setattr(cli_embeddings, "EmbeddingReaderInterface", FakeReader)
+    monkeypatch.setattr(
+        cli_embeddings,
+        "build_model_backend_from_resolved",
+        lambda _model: SimpleNamespace(model="model", provider="provider"),
+    )
+
+    options: dict[str, Any] = {
+        "store": "store",
+        "cdm_sessions": None,
+        "resolved_model": "model",
+        "metric_type": "metric",
+        "faiss_cache_dir": None,
+        "batch_size": 1,
+        "k": 3,
+        "standard_only": True,
+        "include_classification": True,
+        "domains": None,
+        "vocabularies": None,
+        "distinct": False,
+    }
+
+    cli_embeddings._search((query for query in ["query"]), **options)
+
+    assert captured["concept_filter"] == ConceptFilter(
+        require_standard=True, include_classification=True
+    )

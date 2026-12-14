@@ -176,7 +176,9 @@ Concepts with the same name can fill several of the `k` results. Pass `distinct=
 
 Find neighbours of concepts that are already embedded, without fetching and
 passing a raw vector yourself. The query concept is excluded from its own
-result row.
+result row. With `distinct=True`, the query concept is removed first and the
+rest collapse to one match per name, so a concept sharing the query's name can
+still appear once.
 
 ```python
 results = reader.get_similar_concepts(

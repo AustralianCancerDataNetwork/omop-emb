@@ -690,6 +690,14 @@ def search(
             rich_help_panel="Concept Filters",
         ),
     ] = False,
+    include_classification: Annotated[
+        bool,
+        typer.Option(
+            "--include-classification",
+            help="With --standard-only, also return classification concepts (standard_concept 'C').",
+            rich_help_panel="Concept Filters",
+        ),
+    ] = False,
     vocabularies: Annotated[
         list[str] | None,
         typer.Option(
@@ -753,6 +761,7 @@ def search(
             batch_size=batch_size,
             k=k,
             standard_only=standard_only,
+            include_classification=include_classification,
             domains=domains,
             vocabularies=vocabularies,
             distinct=distinct,
@@ -770,6 +779,7 @@ def _search(
     batch_size: int,
     k: int,
     standard_only: bool,
+    include_classification: bool,
     domains: list[str] | None,
     vocabularies: list[str] | None,
     distinct: bool,
@@ -788,6 +798,7 @@ def _search(
 
     concept_filter = ConceptFilter(
         require_standard=standard_only,
+        include_classification=include_classification,
         domains=tuple(domains) if domains else None,
         vocabularies=tuple(vocabularies) if vocabularies else None,
     )

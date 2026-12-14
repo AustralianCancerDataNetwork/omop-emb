@@ -46,7 +46,7 @@ from omop_emb.backends.base_backend import (
     EmbeddingBackend,
     EmbeddingModelRecord,
     EmbeddingStoreReader,
-    search_distinct,
+    search_nearest,
 )
 from omop_emb.backends.index_config import IndexConfig
 from omop_emb.config import BackendType, MetricType, SearchMode, VectorPrecision
@@ -278,6 +278,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         faiss_index_config: IndexConfig | None = None,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
         distinct: bool = False,
+        exclude_concept_ids: Sequence[int] | None = None,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         """Return nearest stored concepts for each query embedding row.
 
@@ -302,6 +303,9 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
             identical vectors and exactly equal similarity, which is how they
             are recognised. The kept match is a standard or classification
             concept, then the lowest concept ID.
+        exclude_concept_ids : Sequence[int], optional
+            One concept ID per query row, left out of that row's matches
+            before any collapsing.
 
         Returns
         -------
@@ -349,11 +353,15 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
                         search_mode=search_mode,
                     )
 
-                if distinct:
-                    return self._enrich(
-                        search_distinct(search, as_embedding_array(query_embedding), effective_k)
+                return self._enrich(
+                    search_nearest(
+                        search,
+                        as_embedding_array(query_embedding),
+                        effective_k,
+                        distinct=distinct,
+                        exclude_ids=exclude_concept_ids,
                     )
-                return self._enrich(search(query_embedding, effective_k))
+                )
 
         raw = self._backend.get_nearest_concepts(
             model_name=self.canonical_model_name,
@@ -363,6 +371,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
             k=effective_k,
             search_mode=search_mode,
             distinct=distinct,
+            exclude_concept_ids=exclude_concept_ids,
         )
         return self._enrich(raw)
 
@@ -417,6 +426,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         concept_filter: ConceptFilter | None = None,
         faiss_index_config: IndexConfig | None = None,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
+        distinct: bool = False,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         """Return nearest stored concepts for one or more already-embedded concepts.
 
@@ -441,6 +451,10 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
             Required only if a FAISS cache is configured on this interface.
         search_mode : SearchMode, optional
             Search mode passed through to :meth:`get_nearest_concepts`.
+        distinct : bool, optional
+            Keep one match per concept name, as in :meth:`get_nearest_concepts`.
+            The query concept is removed first, so a same-name concept can
+            still appear once.
 
         Returns
         -------
@@ -466,16 +480,14 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         vectors = as_embedding_array([stored[cid] for cid in ids])
         effective_k = _resolve_k(k, self._k)
 
-        raw = self.get_nearest_concepts(
+        return self.get_nearest_concepts(
             vectors,
             concept_filter=concept_filter,
-            k=effective_k + 1,  # +1 because we filter out the query concept itself from results
+            k=effective_k,
             faiss_index_config=faiss_index_config,
             search_mode=search_mode,
-        )
-        return tuple(
-            tuple(m for m in matches if m.concept_id != cid)[:effective_k]
-            for cid, matches in zip(ids, raw)
+            distinct=distinct,
+            exclude_concept_ids=ids,
         )
 
     def get_joint_embedding(

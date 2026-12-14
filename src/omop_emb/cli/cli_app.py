@@ -1,6 +1,9 @@
-from typing import Annotated
+import logging
+from typing import Annotated, Any
 
 import typer
+from typer.core import TyperGroup
+from typer.exceptions import TyperException
 
 from omop_emb.config import OmopEmbConfig
 
@@ -17,7 +20,31 @@ from . import (
     cli_migrate as migrate,
 )
 
-app = typer.Typer(rich_markup_mode="rich", help="CLI Manager for OMOP embeddings and utilities.")
+
+class _ErrorReportingGroup(TyperGroup):
+    """Root command group that reports any command failure as a one-line message.
+
+    Typer's own exit, abort and usage errors pass through unchanged. At DEBUG
+    log level (``-vv``) the original exception is raised so its traceback is shown.
+    """
+
+    def invoke(self, ctx: Any) -> Any:
+        try:
+            return super().invoke(ctx)
+        except (typer.Exit, typer.Abort, TyperException):
+            raise
+        except Exception as exc:
+            if logging.getLogger(__name__).isEnabledFor(logging.DEBUG):
+                raise
+            typer.secho(f"Error: {exc}", err=True, fg=typer.colors.RED)
+            raise typer.Exit(code=1) from exc
+
+
+app = typer.Typer(
+    cls=_ErrorReportingGroup,
+    rich_markup_mode="rich",
+    help="CLI Manager for OMOP embeddings and utilities.",
+)
 
 
 @app.callback()
@@ -28,7 +55,7 @@ def _main(
             "--verbose",
             "-v",
             count=True,
-            help="Increase log verbosity (-v INFO, -vv DEBUG). Must come before the subcommand name.",
+            help="Increase log verbosity (-v INFO, -vv DEBUG, which also shows tracebacks). Must come before the subcommand name.",
         ),
     ] = 0,
 ) -> None:

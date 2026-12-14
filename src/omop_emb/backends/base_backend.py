@@ -132,6 +132,7 @@ def search_distinct(
     query_embeddings: EmbeddingArray,
     k: int,
     *,
+    exclude_ids: Sequence[int] | None = None,
     max_fetch: int | None = None,
     overfetch: int = 2,
 ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
@@ -145,6 +146,9 @@ def search_distinct(
         Array of shape ``(Q, D)``.
     k : int
         Maximum number of matches per query after collapsing.
+    exclude_ids : Sequence[int], optional
+        One concept ID per query, removed from that query's matches before
+        collapsing.
     max_fetch : int, optional
         Largest number of matches the search can return per query.
     overfetch : int
@@ -167,6 +171,8 @@ def search_distinct(
             # Less than fetch rows means the backend has no more to give
             # More than limit rows means the backend has a hard limit on how many it can return
             final = len(row) < fetch or fetch >= limit
+            if exclude_ids is not None:
+                row = [match for match in row if match.concept_id != exclude_ids[index]]
             kept = _collapse_equal_similarity(row, drop_last_group=not final)
             if len(kept) >= k or final:
                 results[index] = tuple(kept[:k])
@@ -175,6 +181,60 @@ def search_distinct(
         pending = retry
         fetch = min(fetch * 2, limit)
     return tuple(results[index] for index in range(len(query_embeddings)))
+
+
+def search_nearest(
+    search: Callable[[EmbeddingArray, int], Sequence[Sequence[NearestConceptMatch]]],
+    query_embeddings: EmbeddingArray,
+    k: int,
+    *,
+    distinct: bool = False,
+    exclude_ids: Sequence[int] | None = None,
+    max_fetch: int | None = None,
+) -> tuple[tuple[NearestConceptMatch, ...], ...]:
+    """Return up to k matches per query in canonical order.
+
+    Parameters
+    ----------
+    search : Callable[[EmbeddingArray, int], Sequence[Sequence[NearestConceptMatch]]]
+        Runs the queries and returns up to the given number of matches for each.
+    query_embeddings : EmbeddingArray
+        Array of shape ``(Q, D)``.
+    k : int
+        Maximum number of matches per query.
+    distinct : bool
+        Collapse equal-similarity matches to one, see :func:`search_distinct`.
+    exclude_ids : Sequence[int], optional
+        One concept ID per query, left out of that query's matches.
+    max_fetch : int, optional
+        Largest number of matches the search can return per query.
+
+    Returns
+    -------
+    tuple[tuple[NearestConceptMatch, ...], ...]
+        Shape ``(Q, <=k)``.
+
+    Raises
+    ------
+    ValueError
+        If *exclude_ids* does not have one entry per query.
+    """
+    if exclude_ids is not None and len(exclude_ids) != len(query_embeddings):
+        raise ValueError("exclude_ids needs one concept ID per query.")
+    if distinct:
+        # Fetches in rounds and drops each query's excluded ID in every round.
+        return search_distinct(
+            search, query_embeddings, k, exclude_ids=exclude_ids, max_fetch=max_fetch
+        )
+    if exclude_ids is None:
+        # Nothing to drop, so exactly k are fetched.
+        return sort_nearest_concept_matches(search(query_embeddings, k))
+    # One extra is fetched to make up for the dropped query concept, then rows are cut back to k.
+    rows = sort_nearest_concept_matches(search(query_embeddings, k + 1))
+    return tuple(
+        tuple(match for match in row if match.concept_id != cid)[:k]
+        for cid, row in zip(exclude_ids, rows)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -250,6 +310,7 @@ class EmbeddingStoreReader(Protocol):
         k: int = ...,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
         distinct: bool = False,
+        exclude_concept_ids: Sequence[int] | None = None,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]: ...
 
     def physical_indexes(self, model_name: str) -> tuple[str, ...]: ...
@@ -1169,6 +1230,7 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
         k: int = DEFAULT_K_NEAREST,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
         distinct: bool = False,
+        exclude_concept_ids: Sequence[int] | None = None,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         """Find the nearest stored concepts for one or more query vectors.
 
@@ -1198,6 +1260,9 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
             identical vectors and exactly equal similarity, which is how they
             are recognised. The kept match is a standard or classification
             concept, then the lowest concept ID.
+        exclude_concept_ids : Sequence[int], optional
+            One concept ID per query vector, left out of that query's matches
+            before any collapsing.
 
         Returns
         -------
@@ -1239,9 +1304,14 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
                 search_mode=search_mode,
             )
 
-        if distinct:
-            return search_distinct(search, queries, k, max_fetch=self._MAX_FETCH_K)
-        return sort_nearest_concept_matches(search(queries, k))
+        return search_nearest(
+            search,
+            queries,
+            k,
+            distinct=distinct,
+            exclude_ids=exclude_concept_ids,
+            max_fetch=self._MAX_FETCH_K,
+        )
 
     @abstractmethod
     def _get_nearest_concepts_impl(

@@ -22,6 +22,9 @@ Run `omop-emb <group> --help` to list commands within a group.
 
     Use `-v` for INFO level and `-vv` for DEBUG level.
 
+!!! note "Errors"
+    A failing command prints `Error: <message>` and exits with code 1. Pass `-vv`, before the subcommand name, to see the full traceback.
+
 ## Prerequisites
 
 - **Backend installed**: `pip install omop-emb` (sqlite-vec) or
@@ -162,6 +165,7 @@ omop-emb embeddings search --query "hypertension" [OPTIONS]
 | Option | Default | Description |
 |---|---|---|
 | `--standard-only` | `False` | Return only standard OMOP concepts. |
+| `--include-classification` | `False` | With `--standard-only`, also return classification concepts (`standard_concept = 'C'`). |
 | `--vocabulary` | `None` | Filter results to specific vocabularies (repeatable). |
 | `--domain` | `None` | Filter results to specific domains (repeatable). |
 

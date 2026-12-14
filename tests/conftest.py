@@ -400,6 +400,7 @@ class FakeStoreReader(EmbeddingStoreReader):
         k: int = 10,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
         distinct: bool = False,
+        exclude_concept_ids: Sequence[int] | None = None,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         raise NotImplementedError
 

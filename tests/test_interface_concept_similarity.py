@@ -112,64 +112,44 @@ class TestGetJointEmbedding:
 
 @pytest.mark.unit
 class TestGetSimilarConcepts:
-    def test_bare_int_returns_single_row_excluding_self(self):
+    @staticmethod
+    def _interface(k: int = 1):
         backend = _make_backend()
-        backend.get_embeddings_by_concept_ids.return_value = {1: [1.0, 0.0]}
+        backend.get_embeddings_by_concept_ids.return_value = {1: [1.0, 0.0], 2: [0.0, 1.0]}
         backend.get_nearest_concepts.return_value = (
-            (
-                NearestConceptMatch(concept_id=1, similarity=1.0),
-                NearestConceptMatch(concept_id=2, similarity=0.9),
-                NearestConceptMatch(concept_id=3, similarity=0.8),
-            ),
+            (NearestConceptMatch(concept_id=3, similarity=0.5),),
+            (NearestConceptMatch(concept_id=4, similarity=0.4),),
         )
-        interface = _make_interface(backend, MetricType.COSINE)
-
-        result = interface.get_similar_concepts(1, k=2)
-
-        assert len(result) == 1
-        assert [m.concept_id for m in result[0]] == [2, 3]
-        # requests k+1 so the self-match can be dropped without losing a slot
-        assert backend.get_nearest_concepts.call_args.kwargs["k"] == 3
-
-    def test_truncates_to_k_when_no_self_match_present(self):
-        backend = _make_backend()
-        backend.get_embeddings_by_concept_ids.return_value = {1: [1.0, 0.0]}
-        backend.get_nearest_concepts.return_value = (
-            (
-                NearestConceptMatch(concept_id=2, similarity=0.9),
-                NearestConceptMatch(concept_id=3, similarity=0.8),
-                NearestConceptMatch(concept_id=4, similarity=0.7),
+        return (
+            EmbeddingReaderInterface(
+                model="test-model:v1", backend=backend, metric_type=MetricType.COSINE, k=k
             ),
+            backend,
         )
-        interface = _make_interface(backend, MetricType.COSINE)
 
-        result = interface.get_similar_concepts(1, k=2)
-
-        assert [m.concept_id for m in result[0]] == [2, 3]
-
-    def test_sequence_of_ids_returns_one_row_per_id_in_order(self):
-        backend = _make_backend()
-        backend.get_embeddings_by_concept_ids.return_value = {
-            1: [1.0, 0.0],
-            2: [0.0, 1.0],
-        }
-        backend.get_nearest_concepts.return_value = (
-            (
-                NearestConceptMatch(concept_id=1, similarity=1.0),
-                NearestConceptMatch(concept_id=3, similarity=0.5),
-            ),
-            (
-                NearestConceptMatch(concept_id=2, similarity=1.0),
-                NearestConceptMatch(concept_id=4, similarity=0.4),
-            ),
-        )
-        interface = _make_interface(backend, MetricType.COSINE)
+    def test_each_query_concept_is_excluded_from_its_own_row(self):
+        interface, backend = self._interface()
 
         result = interface.get_similar_concepts((1, 2), k=1)
 
-        assert len(result) == 2
-        assert [m.concept_id for m in result[0]] == [3]
-        assert [m.concept_id for m in result[1]] == [4]
+        assert result == backend.get_nearest_concepts.return_value
+        assert backend.get_nearest_concepts.call_args.kwargs["exclude_concept_ids"] == (1, 2)
+        assert backend.get_nearest_concepts.call_args.kwargs["k"] == 1
+
+    def test_a_bare_int_is_a_single_query(self):
+        interface, backend = self._interface()
+
+        interface.get_similar_concepts(1)
+
+        assert backend.get_nearest_concepts.call_args.kwargs["exclude_concept_ids"] == (1,)
+
+    @pytest.mark.parametrize("distinct", [False, True])
+    def test_distinct_is_forwarded(self, distinct: bool):
+        interface, backend = self._interface()
+
+        interface.get_similar_concepts(1, distinct=distinct)
+
+        assert backend.get_nearest_concepts.call_args.kwargs["distinct"] is distinct
 
     def test_empty_sequence_raises(self):
         interface = _make_interface(_make_backend(), MetricType.COSINE)
@@ -186,26 +166,11 @@ class TestGetSimilarConcepts:
             interface.get_similar_concepts((1, 2), k=1)
 
     def test_falls_back_to_interface_default_k(self):
-        backend = _make_backend()
-        backend.get_embeddings_by_concept_ids.return_value = {1: [1.0, 0.0]}
-        backend.get_nearest_concepts.return_value = (
-            (
-                NearestConceptMatch(concept_id=1, similarity=1.0),
-                NearestConceptMatch(concept_id=2, similarity=0.9),
-                NearestConceptMatch(concept_id=3, similarity=0.8),
-            ),
-        )
-        interface = EmbeddingReaderInterface(
-            model="test-model:v1",
-            backend=backend,
-            metric_type=MetricType.COSINE,
-            k=2,
-        )
+        interface, backend = self._interface(k=2)
 
-        result = interface.get_similar_concepts(1)
+        interface.get_similar_concepts(1)
 
-        assert [m.concept_id for m in result[0]] == [2, 3]
-        assert backend.get_nearest_concepts.call_args.kwargs["k"] == 3
+        assert backend.get_nearest_concepts.call_args.kwargs["k"] == 2
 
 
 @pytest.mark.unit

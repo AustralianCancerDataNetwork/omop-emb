@@ -374,6 +374,37 @@ def test_interface_distinct_collapses_identical_vectors_on_the_faiss_path(tmp_pa
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("use_faiss", [False, True], ids=["store", "faiss"])
+def test_similar_concepts_distinct_keeps_the_query_name_once_through_its_twin(tmp_path, use_faiss):
+    backend = make_svec_backend()
+    records = [
+        ConceptEmbeddingRecord(
+            concept_id=i, domain_id="Test", vocabulary_id="Test", is_standard=i == 3, is_valid=True
+        )
+        for i in (1, 2, 3, 4, 5)
+    ]
+    vectors = np.array([[1, 0], [1, 0], [1, 0], [0, 1], [0.6, 0.8]], dtype=np.float32)
+    populate(backend, records, vectors, model_name=_MODEL)
+    config = FlatIndexConfig()
+    faiss_dir = None
+    if use_faiss:
+        _build_faiss(tmp_path, backend, MetricType.COSINE)
+        faiss_dir = str(tmp_path / "faiss_cache")
+    interface = EmbeddingReaderInterface(
+        model=_MODEL, backend=backend, metric_type=MetricType.COSINE, faiss_cache_dir=faiss_dir
+    )
+
+    def similar(*, distinct: bool) -> list[int]:
+        (row,) = interface.get_similar_concepts(
+            1, k=2, faiss_index_config=config, distinct=distinct
+        )
+        return [match.concept_id for match in row]
+
+    assert similar(distinct=False) == [2, 3]
+    assert similar(distinct=True) == [3, 5]
+
+
+@pytest.mark.unit
 class TestHNSWEfSearch:
     """efSearch from HNSWIndexConfig is applied to the loaded index."""
 

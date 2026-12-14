@@ -9,7 +9,7 @@ from typer.testing import CliRunner
 
 from omop_emb import migrate
 from omop_emb.backends import open_vector_store_reader, open_vector_store_writer
-from omop_emb.cli import cli_migrate
+from omop_emb.cli import cli_app, cli_migrate
 from omop_emb.utils.errors import LegacyRegistryError
 
 from .conftest import MODEL_NAME
@@ -142,8 +142,8 @@ def test_a_registry_without_per_store_scoping_names_the_script_that_upgrades_it(
         )
     engine.dispose()
 
-    result = _run(command)
+    result = runner.invoke(cli_app.app, ["migrate", command])
 
-    assert result.exit_code != 0
-    assert isinstance(result.exception, LegacyRegistryError)
-    assert "to_v2.py" in str(result.exception)
+    assert result.exit_code == 1
+    assert not isinstance(result.exception, LegacyRegistryError)
+    assert "to_v2.py" in result.output

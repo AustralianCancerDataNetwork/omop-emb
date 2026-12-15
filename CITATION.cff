@@ -1,0 +1,37 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using the metadata from this file."
+type: software
+title: omop-emb
+abstract: "Embedding layer for OMOP CDM."
+authors:
+  - family-names: Loesch
+    given-names: Nico
+  - family-names: Kennedy
+    given-names: Georgie
+    orcid: "https://orcid.org/0000-0003-2331-0530"
+contact:
+  - family-names: Loesch
+    given-names: Nico
+  - family-names: Kennedy
+    given-names: Georgie
+    orcid: "https://orcid.org/0000-0003-2331-0530"
+doi: 10.5281/zenodo.25237344
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.25237344
+    description: "All versions on Zenodo; resolves to the latest archived release."
+  - type: doi
+    value: 10.5281/zenodo.25237345
+    description: "Release v3.2.2 on Zenodo."
+repository-code: "https://github.com/AustralianCancerDataNetwork/omop-emb"
+license: Apache-2.0
+keywords:
+  - OMOP
+  - OHDSI
+  - clinical-data
+  - health-informatics
+  - sqlalchemy
+  - knowledge-graph
+  - LLM-grounding
+  - pgvector
+  - embeddings

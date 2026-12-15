@@ -1,5 +1,7 @@
 # omop-emb
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25237344.svg)](https://doi.org/10.5281/zenodo.25237344)
+
 Vector embedding layer for OMOP CDM concepts.
 
 `omop-emb` generates, stores, and retrieves embeddings for OMOP concepts. It works out of the box with **sqlite-vec** (no external database required), scales to **PostgreSQL/pgvector** for larger deployments, and supports **DuckDB/VSS** as a single-file alternative with HNSW indexing. The database is the source of truth; FAISS is an optional read-acceleration sidecar, not a primary store.
@@ -78,3 +80,7 @@ Full documentation: <https://AustralianCancerDataNetwork.github.io/omop-emb>
 - [ ] FAISS GPU support
 - [ ] [`pgvectorscale`](https://github.com/timescale/pgvectorscale) support
 - [ ] Vector quantisation for more efficient storage
+
+## Citation
+
+If you use omop-emb, please cite it using the metadata in [`CITATION.cff`](CITATION.cff). GitHub's **Cite this repository** button gives the citation in APA and BibTeX formats. Releases are archived on Zenodo: [10.5281/zenodo.25237344](https://doi.org/10.5281/zenodo.25237344) refers to all versions, and each archived release also has its own DOI.

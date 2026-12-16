@@ -5,9 +5,7 @@ down_revision = None
 
 
 def upgrade() -> None:
-    from alembic import op
-
     from omop_emb.migrate import steps
 
     steps.add_registry_storage_precision()
-    steps.align_sqlite_vec_metrics(op.get_bind())
+    steps.align_sqlite_vec_metrics()

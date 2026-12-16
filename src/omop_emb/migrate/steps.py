@@ -5,8 +5,8 @@ from __future__ import annotations
 import logging
 
 import sqlalchemy as sa
-from oa_configurator import database_config_name_of
-from oa_configurator.migrations import add_column_if_missing
+from oa_configurator import Role
+from oa_configurator.migrations import add_column_if_missing, hosts, revision_schema
 from sqlalchemy import Connection, Enum
 from sqlalchemy.orm import Session
 
@@ -16,39 +16,40 @@ from omop_emb.backends.sqlitevec.sqlitevec_sql import (
     recreate_vec0,
     table_exists,
 )
-from omop_emb.config import MetricType, VectorPrecision
-from omop_emb.model_registry.model_registry_orm import (
-    ModelRegistry,
-    resolve_registry_physical_schema,
-)
+from omop_emb.config import REGISTRY_SCHEMA_KEY, MetricType, VectorPrecision
+from omop_emb.model_registry.model_registry_orm import ModelRegistry
 
 logger = logging.getLogger(__name__)
 
 
-def add_registry_storage_precision(connection: Connection) -> None:
-    """Add the nullable ``storage_precision`` column to a registry that lacks it."""
+def add_registry_storage_precision() -> None:
+    """Add the nullable ``storage_precision`` column to a registry that lacks it.
+
+    Nothing changes in a schema that does not host the registry.
+    """
+    if not hosts(REGISTRY_SCHEMA_KEY):
+        return
     add_column_if_missing(
         ModelRegistry.__tablename__,
         sa.Column("storage_precision", Enum(VectorPrecision, native_enum=False), nullable=True),
-        schema=resolve_registry_physical_schema(connection),
+        schema=revision_schema(REGISTRY_SCHEMA_KEY),
     )
 
 
 def align_sqlite_vec_metrics(connection: Connection) -> None:
-    """Make each sqlite-vec table of the store declare the metric its registry row records.
+    """Make each sqlite-vec table in the database declare the metric its registry row records.
 
     A table created before models carried a metric declares none, and a registry
     row of that time records none. A row without a metric takes the metric its
     table declares, or cosine when the table declares none. A table that declares
-    another metric than its row is recreated from its stored vectors.
+    another metric than its row is recreated from its stored vectors. Nothing
+    changes on another dialect or in a schema that does not host the
+    embedding tables.
     """
-    if connection.dialect.name != "sqlite":
+    if connection.dialect.name != "sqlite" or not hosts(Role.PRIMARY):
         return
-    store = database_config_name_of(connection)
     with Session(connection) as session:
-        rows = session.scalars(
-            sa.select(ModelRegistry).where(ModelRegistry.database_config_name == store)
-        ).all()
+        rows = session.scalars(sa.select(ModelRegistry)).all()
         for row in rows:
             table = row.storage_identifier
             if not table_exists(connection, table):

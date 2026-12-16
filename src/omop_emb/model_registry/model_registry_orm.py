@@ -13,6 +13,7 @@ from oa_configurator import (
     physical_schema_of,
     qualified,
 )
+from oa_configurator.migrations import SpecAtSchema
 from omop_llm import supported_providers
 from sqlalchemy import (
     JSON,
@@ -346,34 +347,38 @@ def ensure_registry_table(engine: Engine) -> None:
         ModelRegistryBase.metadata.create_all(connection, tables=[table_for(ModelRegistry)])
 
 
-def store_is_new(bind: Bindable) -> bool:
-    """Whether the store holds nothing yet.
+def store_is_new(bind: Bindable, spec_at_schema: SpecAtSchema) -> bool:
+    """Whether nothing of the store exists yet in one schema.
 
-    A store is old when its registry table lacks a column of the current layout
-    or has rows for the store.
+    The registry schema is old when its registry table lacks a column of the
+    current layout or has rows. Another schema holds the store's embedding
+    tables and is old when the registry has rows for the store.
 
     Parameters
     ----------
     bind : Engine, Connection or Session
         Built through the registry engine functions, so it identifies its store.
+    spec_at_schema : SpecAtSchema
+        The store's migration spec at the schema to look at.
     """
     with open_connection(bind) as connection:
         schema = resolve_registry_physical_schema(connection)
         inspector = inspect(connection)
         if not inspector.has_table(ModelRegistry.__tablename__, schema=schema):
             return True
-        present = {
-            column["name"]
-            for column in inspector.get_columns(ModelRegistry.__tablename__, schema=schema)
-        }
-        if not {column.name for column in ModelRegistry.__table__.columns} <= present:
-            return False
-        rows = connection.execute(
-            select(func.count())
-            .select_from(ModelRegistry.__table__)
-            .where(ModelRegistry.database_config_name == database_config_name_of(connection))
-        ).scalar_one()
-        return rows == 0
+        rows = select(func.count()).select_from(ModelRegistry.__table__)
+        if REGISTRY_SCHEMA_KEY in spec_at_schema.tags:
+            present = {
+                column["name"]
+                for column in inspector.get_columns(ModelRegistry.__tablename__, schema=schema)
+            }
+            if not {column.name for column in ModelRegistry.__table__.columns} <= present:
+                return False
+        else:
+            rows = rows.where(
+                ModelRegistry.database_config_name == database_config_name_of(connection)
+            )
+        return connection.execute(rows).scalar_one() == 0
 
 
 _LEGACY_SIGNATURE_COLUMNS = frozenset({"model_name", "storage_identifier", "dimensions"})

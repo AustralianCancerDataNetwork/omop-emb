@@ -19,10 +19,8 @@ from oa_configurator import (
     Resolver,
     SchemaClaim,
     StackConfig,
-    database_config_name_of,
     qualified,
 )
-from oa_configurator.migrations import version_table_name
 
 from omop_emb import migrate
 from omop_emb.backends.base_backend import (
@@ -456,19 +454,19 @@ def make_pre_cosine_table(
     backend._table_cache.clear()
 
 
-def version_table_of(bind: sa.Engine | sa.Connection) -> str:
-    store = database_config_name_of(bind)
-    assert store is not None
-    return version_table_name(migrate.VERSION_TABLE_PREFIX, store)
-
-
 def make_pre_version_store(engine: sa.Engine) -> None:
     """Make a registry look as a release that recorded no schema revision left it."""
     with engine.begin() as connection:
-        schema = resolve_registry_physical_schema(connection)
-        registry = qualified(connection, ModelRegistry.__tablename__, physical_schema=schema)
-        version_table = qualified(connection, version_table_of(connection), physical_schema=schema)
-        connection.exec_driver_sql(f"DROP TABLE {version_table}")
+        for spec_at_schema in migrate.SPEC.at_each_schema(connection):
+            version_table = qualified(
+                connection, migrate.SPEC.version_table, physical_schema=spec_at_schema.schema
+            )
+            connection.exec_driver_sql(f"DROP TABLE {version_table}")
+        registry = qualified(
+            connection,
+            ModelRegistry.__tablename__,
+            physical_schema=resolve_registry_physical_schema(connection),
+        )
         connection.exec_driver_sql(f"ALTER TABLE {registry} DROP COLUMN storage_precision")
 
 

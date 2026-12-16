@@ -438,7 +438,7 @@ Point `faiss_cache_dir` (or `--cache-dir`) at the copied cache directory: `check
 
 ## `migrate` group
 
-Each store records the schema revision it is at, and every command refuses a store whose revision differs from the one the installed omop-emb expects. A store created by this release is recorded at the current revision. A store from an earlier release records none and is refused with the command to run:
+The registry schema and the schema holding a store's embedding tables each record the schema revision they are at, in an `omop_emb_alembic_version` table. Stores on one database share the registry schema and so its revision. Every command refuses a store whose schemas are not at the revision the installed omop-emb expects. A store created by this release is recorded at the current revision. A store from an earlier release records none and is refused with the command to run:
 
 ```bash
 omop-emb migrate upgrade
@@ -448,7 +448,7 @@ Revisions cannot be reversed, so back up the store first. A registry from before
 
 ### `status`
 
-Show the store's revision and the revisions it is missing. Exits 1 when the store needs an upgrade or is newer than the installed omop-emb. A store nothing has been created in yet needs no upgrade.
+Show the revision of each schema of the store and the revisions it is missing. Exits 1 when a schema needs an upgrade or is newer than the installed omop-emb. A store nothing has been created in yet needs no upgrade.
 
 ```bash
 omop-emb migrate status
@@ -482,7 +482,7 @@ omop-emb migrate upgrade [--to REVISION] [--dry-run]
 A store nothing has been created in yet is recorded at the latest revision without running any. Revision `0001` brings a store created before revisions were recorded to the baseline schema.
 
 1. It adds the `storage_precision` column to the registry when it is missing.
-2. On sqlite-vec it recreates each table that declares another metric than its registry row, from the stored vectors. A row that records no metric takes the metric its table declares, or cosine when the table declares none.
+2. On sqlite-vec it recreates each table in the database that declares another metric than its registry row, from the stored vectors. A row that records no metric takes the metric its table declares, or cosine when the table declares none.
 
 ---
 

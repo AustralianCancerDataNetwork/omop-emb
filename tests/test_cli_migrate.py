@@ -63,7 +63,7 @@ def test_status_exits_1_and_lists_the_pending_revisions_of_an_old_store(
     result = _run("status")
 
     assert result.exit_code == 1
-    assert "Recorded revision: none" in result.output
+    assert "recorded revision none" in result.output
     assert "migrate upgrade" in result.output
 
 
@@ -73,7 +73,7 @@ def test_upgrade_dry_run_changes_nothing(pre_version_store, use_store) -> None:
     result = _run("upgrade", "--dry-run")
 
     assert result.exit_code == 0
-    assert "Would apply" in result.output
+    assert "would apply" in result.output
     assert _run("status").exit_code == 1
 
 

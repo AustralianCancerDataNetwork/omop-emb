@@ -9,6 +9,5 @@ def upgrade() -> None:
 
     from omop_emb.migrate import steps
 
-    connection = op.get_bind()
-    steps.add_registry_storage_precision(connection)
-    steps.align_sqlite_vec_metrics(connection)
+    steps.add_registry_storage_precision()
+    steps.align_sqlite_vec_metrics(op.get_bind())

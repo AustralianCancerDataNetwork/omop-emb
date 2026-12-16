@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 import sqlalchemy as sa
-from oa_configurator import ResolvedVectorStore
+from oa_configurator import ResolvedVectorStore, Role
 from oa_configurator.migrations import (
     SchemaRevisionError,
     current_revision,
@@ -12,9 +12,8 @@ from oa_configurator.migrations import (
     history,
     pending,
     stamp,
-    upgrade,
+    upgrade_or_stamp,
     validate_chain,
-    version_table_name,
 )
 
 from omop_emb import migrate
@@ -22,10 +21,11 @@ from omop_emb.backends import open_vector_store_reader, open_vector_store_writer
 from omop_emb.backends.base_backend import _writer_engine
 from omop_emb.backends.index_config import FlatIndexConfig
 from omop_emb.backends.sqlitevec.sqlitevec_sql import declared_metric
-from omop_emb.config import MetricType
+from omop_emb.config import REGISTRY_SCHEMA_KEY, MetricType
 from omop_emb.model_registry.model_registry_orm import (
     ModelRegistry,
     resolve_registry_physical_schema,
+    store_is_new,
 )
 from omop_emb.utils.errors import StoreVersionError
 
@@ -37,13 +37,21 @@ from .conftest import (
     QUERY_EMBEDDING,
     make_pre_cosine_table,
     make_pre_version_store,
-    version_table_of,
+    register_flat,
 )
 
 
 def _migration_engine(store: ResolvedVectorStore) -> sa.Engine:
     """Engine on *store* that opens it at any schema revision."""
     return _writer_engine(store.backend_type, store.database)
+
+
+def _revisions(engine: sa.Engine) -> set[str | None]:
+    """The revision recorded in each schema of the store."""
+    return {
+        current_revision(spec_at_schema, engine)
+        for spec_at_schema in migrate.SPEC.at_each_schema(engine)
+    }
 
 
 def _registry_columns(engine: sa.Engine) -> set[str]:
@@ -57,7 +65,7 @@ def _registry_columns(engine: sa.Engine) -> set[str]:
 
 def test_new_store_is_stamped_with_the_current_revision(resolved_store) -> None:
     with open_vector_store_writer(resolved_store) as backend:
-        assert current_revision(migrate.SPEC, backend.emb_engine) == head_revision(migrate.SPEC)
+        assert _revisions(backend.emb_engine) == {head_revision(migrate.SPEC)}
 
 
 def test_revisions_form_one_sequential_chain() -> None:
@@ -73,7 +81,7 @@ def test_version_error_is_also_a_schema_revision_error(pre_version_store) -> Non
 def test_registry_engine_functions_do_not_check_the_revision(pre_version_store) -> None:
     engine = _migration_engine(pre_version_store)
 
-    assert current_revision(migrate.SPEC, engine) is None
+    assert _revisions(engine) == {None}
     engine.dispose()
 
 
@@ -92,11 +100,27 @@ def test_unopened_store_reads_as_empty(resolved_store) -> None:
         assert reader.get_registered_models() == ()
 
 
-def test_store_ahead_of_omop_emb_is_refused(resolved_store) -> None:
+def test_another_stores_models_leave_only_the_embedding_schema_new(resolved_store) -> None:
     with open_vector_store_writer(resolved_store) as backend:
-        table = version_table_of(backend.emb_engine)
+        register_flat(backend)
         with backend.emb_engine.begin() as connection:
-            connection.execute(sa.text(f"UPDATE \"{table}\" SET version_num = '9999'"))
+            connection.execute(sa.update(ModelRegistry).values(database_config_name="other"))
+
+        engine = backend.emb_engine
+        assert store_is_new(engine, migrate.SPEC.at_schema(None, frozenset({Role.PRIMARY})))
+        assert not store_is_new(
+            engine, migrate.SPEC.at_schema(None, frozenset({REGISTRY_SCHEMA_KEY}))
+        )
+
+
+def test_store_ahead_of_omop_emb_is_refused(resolved_store) -> None:
+    with (
+        open_vector_store_writer(resolved_store) as backend,
+        backend.emb_engine.begin() as connection,
+    ):
+        connection.execute(
+            sa.text(f"UPDATE \"{migrate.SPEC.version_table}\" SET version_num = '9999'")
+        )
 
     with pytest.raises(StoreVersionError, match="newer"):
         open_vector_store_writer(resolved_store)
@@ -106,12 +130,15 @@ def test_store_ahead_of_omop_emb_is_refused(resolved_store) -> None:
 
 def test_upgrade_brings_a_store_without_a_revision_to_the_current_one(pre_version_store) -> None:
     engine = _migration_engine(pre_version_store)
-    assert current_revision(migrate.SPEC, engine) is None
-    assert pending(migrate.SPEC, engine) == history(migrate.SPEC)
+    assert _revisions(engine) == {None}
+    assert all(
+        pending(spec_at_schema, engine) == history(migrate.SPEC)
+        for spec_at_schema in migrate.SPEC.at_each_schema(engine)
+    )
 
-    upgrade(migrate.SPEC, engine)
+    upgrade_or_stamp(migrate.SPEC, engine)
 
-    assert current_revision(migrate.SPEC, engine) == head_revision(migrate.SPEC)
+    assert _revisions(engine) == {head_revision(migrate.SPEC)}
     assert "storage_precision" in _registry_columns(engine)
     engine.dispose()
 
@@ -133,10 +160,10 @@ def test_upgrade_brings_a_store_without_a_revision_to_the_current_one(pre_versio
 def test_upgrade_is_safe_to_repeat(pre_version_store) -> None:
     engine = _migration_engine(pre_version_store)
 
-    upgrade(migrate.SPEC, engine)
-    upgrade(migrate.SPEC, engine)
+    upgrade_or_stamp(migrate.SPEC, engine)
+    upgrade_or_stamp(migrate.SPEC, engine)
 
-    assert current_revision(migrate.SPEC, engine) == head_revision(migrate.SPEC)
+    assert _revisions(engine) == {head_revision(migrate.SPEC)}
     engine.dispose()
 
 
@@ -157,7 +184,7 @@ def test_upgrade_recreates_a_table_whose_metric_differs_from_its_registry_row(
         make_pre_version_store(backend.emb_engine)
 
     engine = _migration_engine(resolved_store)
-    upgrade(migrate.SPEC, engine)
+    upgrade_or_stamp(migrate.SPEC, engine)
 
     table = record.storage_identifier
     assert declared_metric(engine, table) == MetricType.L2
@@ -175,18 +202,12 @@ def test_upgrade_recreates_a_table_whose_metric_differs_from_its_registry_row(
 def test_stamp_records_a_revision_without_changing_the_schema(pre_version_store) -> None:
     engine = _migration_engine(pre_version_store)
 
-    stamp(migrate.SPEC, engine, head_revision(migrate.SPEC))
+    for spec_at_schema in migrate.SPEC.at_each_schema(engine):
+        stamp(spec_at_schema, engine, head_revision(migrate.SPEC))
 
-    assert current_revision(migrate.SPEC, engine) == head_revision(migrate.SPEC)
+    assert _revisions(engine) == {head_revision(migrate.SPEC)}
     assert "storage_precision" not in _registry_columns(engine)
     engine.dispose()
-
-
-def test_version_table_is_named_after_the_store() -> None:
-    assert (
-        version_table_name(migrate.VERSION_TABLE_PREFIX, "My Store")
-        == "omop_emb_alembic_version_my_store"
-    )
 
 
 @pytest.mark.pgvector
@@ -194,10 +215,10 @@ def test_version_table_is_named_after_the_store() -> None:
 def test_upgrade_adds_the_precision_column_on_postgres(pg_engine) -> None:
     make_pre_version_store(pg_engine)
 
-    upgrade(migrate.SPEC, pg_engine)
+    upgrade_or_stamp(migrate.SPEC, pg_engine)
 
     assert "storage_precision" in _registry_columns(pg_engine)
-    assert current_revision(migrate.SPEC, pg_engine) == head_revision(migrate.SPEC)
+    assert _revisions(pg_engine) == {head_revision(migrate.SPEC)}
 
 
 @pytest.mark.duckdbvss
@@ -205,7 +226,7 @@ def test_upgrade_adds_the_precision_column_on_postgres(pg_engine) -> None:
 def test_upgrade_adds_the_precision_column_on_duckdb(duckdbvss_engine) -> None:
     make_pre_version_store(duckdbvss_engine)
 
-    upgrade(migrate.SPEC, duckdbvss_engine)
+    upgrade_or_stamp(migrate.SPEC, duckdbvss_engine)
 
     assert "storage_precision" in _registry_columns(duckdbvss_engine)
-    assert current_revision(migrate.SPEC, duckdbvss_engine) == head_revision(migrate.SPEC)
+    assert _revisions(duckdbvss_engine) == {head_revision(migrate.SPEC)}

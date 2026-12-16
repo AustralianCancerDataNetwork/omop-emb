@@ -58,7 +58,7 @@ from omop_emb.utils.embedding_utils import (
     NearestConceptMatch,
     get_similarity_from_distance,
 )
-from omop_emb.utils.errors import LegacyVectorTableError, UnsupportedIndexConfigError
+from omop_emb.utils.errors import UnsupportedIndexConfigError
 
 logger = logging.getLogger(__name__)
 
@@ -154,30 +154,14 @@ class SQLiteVecEmbeddingBackend(EmbeddingBackend[Table]):
     def _storage_table_exists(self, model_record: EmbeddingModelRecord) -> bool:
         return table_exists(self.emb_engine, model_record.storage_identifier)
 
-    def _legacy_table_error(self, model_record: EmbeddingModelRecord) -> LegacyVectorTableError:
-        declared = declared_metric(self.emb_engine, model_record.storage_identifier)
-        registered = model_record.metric_type
-        return LegacyVectorTableError(
-            f"The sqlite-vec table '{model_record.storage_identifier}' for model "
-            f"'{model_record.model_name}' declares metric '{declared.value if declared else 'none'}' "
-            f"but the registry has '{registered.value if registered else 'none'}'. "
-            "Recreate it from the stored vectors with "
-            f"`omop-emb maintenance rebuild-index --model {model_record.model_name}` "
-            "(add `--metric-type` to choose the metric, cosine by default)."
-        )
-
     def _get_storage_table_descriptor(self, model_record: EmbeddingModelRecord) -> Table:
-        declared = declared_metric(self.emb_engine, model_record.storage_identifier)
-        if declared is None or declared != model_record.metric_type:
-            raise self._legacy_table_error(model_record)
         return sqlite_vec_table_descriptor(
             model_record.storage_identifier, self._sqlite_vec_metadata
         )
 
     def _create_storage_table(self, model_record: EmbeddingModelRecord) -> Table:
         metric_type = model_record.metric_type
-        if metric_type is None:
-            raise self._legacy_table_error(model_record)
+        assert metric_type is not None, "registration gives every sqlite-vec model a metric"
         ddl = ddl_create_vec0(
             table_name=model_record.storage_identifier,
             dimensions=model_record.dimensions,
@@ -229,9 +213,8 @@ class SQLiteVecEmbeddingBackend(EmbeddingBackend[Table]):
         Nothing is rewritten when the table has no chunk to free.
         """
         table_name = model_record.storage_identifier
-        metric_type = declared_metric(self.emb_engine, table_name)
-        if metric_type is None:
-            raise self._legacy_table_error(model_record)
+        metric_type = model_record.metric_type
+        assert metric_type is not None, "registration gives every sqlite-vec model a metric"
         size_before = database_size(self.emb_engine)
         if reclaimable_chunks(self.emb_engine, table_name):
             recreate_vec0(self.emb_engine, table_name, model_record.dimensions, metric_type)

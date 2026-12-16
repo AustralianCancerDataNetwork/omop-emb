@@ -20,7 +20,6 @@ from omop_emb.backends.sqlitevec.sqlitevec_backend import _load_sqlite_vec
 from omop_emb.backends.sqlitevec.sqlitevec_sql import (
     MAX_KNN_K,
     database_size,
-    ddl_drop_vec0,
     declared_metric,
     recreate_vec0,
 )
@@ -28,7 +27,7 @@ from omop_emb.config import BackendType, MetricType, SearchMode, VectorPrecision
 from omop_emb.model_registry import RegistryManager, registry_writer_engine
 from omop_emb.model_registry.model_registry_orm import ModelRegistry
 from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
-from omop_emb.utils.errors import LegacyVectorTableError, UnsupportedIndexConfigError
+from omop_emb.utils.errors import UnsupportedIndexConfigError
 
 from .conftest import (
     ASPIRIN_ID,
@@ -40,6 +39,7 @@ from .conftest import (
     MODEL_NAME,
     PROVIDER_TYPE,
     QUERY_EMBEDDING,
+    make_pre_cosine_table,
     register_flat,
     sqlite_resolved_database,
 )
@@ -172,52 +172,15 @@ class TestSQLiteVecSpecific:
         backend.emb_engine.dispose()
 
 
-def _make_pre_cosine_table(backend: SQLiteVecEmbeddingBackend, record, vectors: np.ndarray) -> None:
-    """Replace the storage table with one created without a declared metric."""
-    table = record.storage_identifier
-    with backend.emb_engine.begin() as conn:
-        conn.execute(sa.text(ddl_drop_vec0(table)))
-        conn.execute(
-            sa.text(
-                f'CREATE VIRTUAL TABLE "{table}" USING vec0(concept_id INTEGER PRIMARY KEY, '
-                "domain_id TEXT METADATA, vocabulary_id TEXT METADATA, "
-                "is_standard BOOLEAN METADATA, is_valid BOOLEAN METADATA DEFAULT 1, "
-                f"embedding FLOAT[{vectors.shape[1]}])"
-            )
-        )
-        for i, vector in enumerate(vectors, start=1):
-            conn.execute(
-                sa.text(
-                    f'INSERT INTO "{table}"(concept_id, domain_id, vocabulary_id, is_standard, is_valid, embedding) '
-                    "VALUES (:i, 'Condition', 'SNOMED', 1, 1, :v)"
-                ),
-                {"i": i, "v": vector.astype(np.float32).tobytes()},
-            )
-    backend._table_cache.clear()
-
-
 @pytest.mark.unit
 class TestSQLiteVecMetricTable:
     """The vec0 table declares the metric the model is registered with, which MATCH queries rely on."""
-
-    def test_pre_cosine_table_raises_with_rebuild_instruction(
-        self, svec_backend: SQLiteVecEmbeddingBackend
-    ):
-        record = register_flat(svec_backend)
-        _make_pre_cosine_table(svec_backend, record, CONCEPT_EMBEDDINGS)
-        with pytest.raises(LegacyVectorTableError, match="rebuild-index"):
-            svec_backend.get_nearest_concepts(
-                model_name=MODEL_NAME,
-                metric_type=MetricType.COSINE,
-                query_embeddings=QUERY_EMBEDDING,
-                k=1,
-            )
 
     def test_rebuild_index_recreates_pre_cosine_table_keeping_rows(
         self, svec_backend: SQLiteVecEmbeddingBackend
     ):
         record = register_flat(svec_backend)
-        _make_pre_cosine_table(svec_backend, record, CONCEPT_EMBEDDINGS)
+        make_pre_cosine_table(svec_backend, record, CONCEPT_EMBEDDINGS)
         concept_ids = [r.concept_id for r in CONCEPT_RECORDS]
 
         svec_backend.rebuild_index(model_name=MODEL_NAME, index_config=FlatIndexConfig())
@@ -264,7 +227,7 @@ class TestSQLiteVecMetricTable:
     ):
         """A failure at any statement rolls everything back: original rows, no staging table."""
         record = register_flat(svec_backend)
-        _make_pre_cosine_table(svec_backend, record, CONCEPT_EMBEDDINGS)
+        make_pre_cosine_table(svec_backend, record, CONCEPT_EMBEDDINGS)
         table = record.storage_identifier
         seen = []
 
@@ -411,26 +374,6 @@ class TestSQLiteVecMetricTable:
             declared_metric(svec_backend.emb_engine, record.storage_identifier) == MetricType.COSINE
         )
 
-    def test_registry_row_without_a_metric_raises_then_rebuilds_to_cosine(
-        self, svec_backend: SQLiteVecEmbeddingBackend
-    ):
-        """A row registered before models carried a metric points at a table that declares cosine."""
-        register_flat(svec_backend)
-        svec_backend.upsert_embeddings(
-            model_name=MODEL_NAME, records=CONCEPT_RECORDS, embeddings=CONCEPT_EMBEDDINGS
-        )
-        svec_backend._registry.update_index_config(
-            model_name=MODEL_NAME, index_config=FlatIndexConfig()
-        )
-        svec_backend._table_cache.clear()
-
-        with pytest.raises(LegacyVectorTableError, match="rebuild-index"):
-            svec_backend.get_embedding_count(model_name=MODEL_NAME)
-
-        record = svec_backend.rebuild_index(model_name=MODEL_NAME, index_config=FlatIndexConfig())
-        assert record.metric_type == MetricType.COSINE
-        assert svec_backend.get_embedding_count(model_name=MODEL_NAME) == len(CONCEPT_RECORDS)
-
     def test_k_above_match_limit_raises(self, svec_backend: SQLiteVecEmbeddingBackend):
         register_flat(svec_backend)
         with pytest.raises(ValueError, match=str(MAX_KNN_K)):
@@ -494,7 +437,7 @@ class TestSQLiteVecVacuum:
     def _rebuild_pre_cosine(self, tmp_path, **kwargs) -> SQLiteVecEmbeddingBackend:
         backend = self._file_backend(tmp_path)
         record = register_flat(backend, dimensions=64)
-        _make_pre_cosine_table(backend, record, np.random.default_rng(0).normal(size=(600, 64)))
+        make_pre_cosine_table(backend, record, np.random.default_rng(0).normal(size=(600, 64)))
         backend.rebuild_index(model_name=MODEL_NAME, index_config=FlatIndexConfig(), **kwargs)
         return backend
 

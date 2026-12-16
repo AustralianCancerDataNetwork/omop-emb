@@ -9,9 +9,10 @@ from collections.abc import Sequence
 
 import numpy as np
 from numpy import ndarray
-from oa_configurator import Dialect
+from oa_configurator import Bindable, Dialect, autocommit_connection, open_connection
 from sqlalchemy import (
     Column,
+    Connection,
     Engine,
     LargeBinary,
     MetaData,
@@ -58,13 +59,13 @@ def _blob_to_embedding(blob: bytes) -> ndarray:
     return np.frombuffer(blob, dtype=np.float32).copy()
 
 
-def table_exists(engine: Engine, table_name: str) -> bool:
+def table_exists(bind: Bindable, table_name: str) -> bool:
     """Return ``True`` if a table (or virtual table) named *table_name* exists.
 
     Queries ``sqlite_master`` which lists all objects (real tables, virtual
     tables, indexes, views) regardless of type.
     """
-    with engine.connect() as conn:
+    with open_connection(bind) as conn:
         return (
             conn.execute(
                 text("SELECT 1 FROM sqlite_master WHERE name = :n"),
@@ -74,12 +75,12 @@ def table_exists(engine: Engine, table_name: str) -> bool:
         )
 
 
-def declared_metric(engine: Engine, table_name: str) -> MetricType | None:
+def declared_metric(bind: Bindable, table_name: str) -> MetricType | None:
     """Return the metric the vec0 table *table_name* declares on its embedding column.
 
     Parameters
     ----------
-    engine : Engine
+    bind : Engine, Connection or Session
     table_name : str
 
     Returns
@@ -87,7 +88,7 @@ def declared_metric(engine: Engine, table_name: str) -> MetricType | None:
     MetricType or None
         ``None`` for a table created without a declared metric, or a missing table.
     """
-    with engine.connect() as conn:
+    with open_connection(bind) as conn:
         ddl = conn.execute(
             text("SELECT sql FROM sqlite_master WHERE name = :n"), {"n": table_name}
         ).scalar_one_or_none()
@@ -95,13 +96,13 @@ def declared_metric(engine: Engine, table_name: str) -> MetricType | None:
     return MetricType(match.group(1)) if match else None
 
 
-def recreate_vec0(engine: Engine, table_name: str, dimensions: int, metric_type: MetricType) -> int:
+def recreate_vec0(bind: Bindable, table_name: str, dimensions: int, metric_type: MetricType) -> int:
     """Recreate a vec0 table with the given metric, keeping every stored row.
 
     Parameters
     ----------
-    engine : Engine
-        Writable engine.
+    bind : Engine, Connection or Session
+        Writable. A connection or session runs inside the caller's transaction.
     table_name : str
         Physical table name (the registry ``storage_identifier``).
     dimensions : int
@@ -124,8 +125,9 @@ def recreate_vec0(engine: Engine, table_name: str, dimensions: int, metric_type:
     """
     staging = f"{table_name}__rebuild"
     columns = ", ".join([*(c.name for c in CONCEPT_METADATA_COLUMNS), EMBEDDING_COLUMN_NAME])
-    with engine.begin() as conn:
-        conn.exec_driver_sql("BEGIN IMMEDIATE")
+    with open_connection(bind) as conn:
+        if not getattr(conn.connection.dbapi_connection, "in_transaction", False):
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
         conn.execute(text(ddl_drop_vec0(staging)))
         conn.execute(text(ddl_create_vec0(staging, dimensions, metric_type)))
         conn.execute(
@@ -194,39 +196,40 @@ def ddl_create_vec0(table_name: str, dimensions: int, metric_type: MetricType) -
     )
 
 
-def vacuum_database(engine: Engine) -> None:
+def vacuum_database(bind: Engine | Connection) -> None:
     """Run ``VACUUM`` so freed pages shrink the database file.
 
     Parameters
     ----------
-    engine : Engine
-        Writable engine. ``VACUUM`` needs free disk space for a second copy of
-        the data while it runs and cannot run inside a transaction.
+    bind : Engine or Connection
+        Writable. ``VACUUM`` needs free disk space for a second copy of the
+        data while it runs and cannot run inside a transaction, so a
+        connection must have none open.
     """
-    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+    with autocommit_connection(bind) as conn:
         conn.exec_driver_sql("VACUUM")
 
 
-def database_size(engine: Engine) -> int:
+def database_size(bind: Bindable) -> int:
     """Return the size of the database in bytes (page count times page size)."""
-    with engine.connect() as conn:
+    with open_connection(bind) as conn:
         pages = conn.exec_driver_sql("PRAGMA page_count").scalar_one()
         page_size = conn.exec_driver_sql("PRAGMA page_size").scalar_one()
     return int(pages * page_size)
 
 
-def freelist_pages(engine: Engine) -> int:
+def freelist_pages(bind: Bindable) -> int:
     """Return the number of free pages a ``VACUUM`` would give back to the file system."""
-    with engine.connect() as conn:
+    with open_connection(bind) as conn:
         return int(conn.exec_driver_sql("PRAGMA freelist_count").scalar_one())
 
 
-def reclaimable_chunks(engine: Engine, table_name: str) -> int:
+def reclaimable_chunks(bind: Bindable, table_name: str) -> int:
     """Return how many chunks recreating the vec0 table *table_name* would free.
 
     Parameters
     ----------
-    engine : Engine
+    bind : Engine, Connection or Session
     table_name : str
         Physical table name (the registry ``storage_identifier``).
 
@@ -242,7 +245,7 @@ def reclaimable_chunks(engine: Engine, table_name: str) -> int:
     becomes free for ``VACUUM`` only once every row in it is gone. The counts
     come from vec0's ``_chunks`` and ``_rowids`` shadow tables.
     """
-    with engine.connect() as conn:
+    with open_connection(bind) as conn:
         chunks, chunk_size = conn.execute(
             text(f'SELECT count(*), max(size) FROM "{table_name}_chunks"')
         ).one()

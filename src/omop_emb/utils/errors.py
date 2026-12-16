@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from oa_configurator.migrations import SchemaRevisionError
+
 
 class EmbeddingBackendError(RuntimeError):
     """Base class for embedding backend selection and initialization errors."""
@@ -34,12 +36,25 @@ class LegacyRegistryError(EmbeddingBackendError):
     """
 
 
-class LegacyVectorTableError(EmbeddingBackendError):
-    """A sqlite-vec table does not declare the metric its model is registered with.
+class StoreVersionError(EmbeddingBackendError, SchemaRevisionError):
+    """The store's schema revision does not match the installed omop-emb.
 
-    Raised instead of rewriting the table on open: recreating it is an
-    explicit ``rebuild-index`` step. No stored vectors are lost.
+    Raised on reader and writer paths instead of migrating on open. Changing
+    the schema is the explicit ``omop-emb migrate upgrade`` step, so no reader
+    runs DDL and concurrent first opens cannot race each other.
+
+    Parameters
+    ----------
+    message : str
+    current : str or None
+        Revision the store records. ``None`` for a store created before
+        revisions were recorded.
+    expected : str
+        Revision the installed omop-emb expects.
     """
+
+    def __init__(self, message: str, *, current: str | None, expected: str):
+        SchemaRevisionError.__init__(self, message, current=current, expected=expected)
 
 
 class ModelRegistrationConflictError(Exception):

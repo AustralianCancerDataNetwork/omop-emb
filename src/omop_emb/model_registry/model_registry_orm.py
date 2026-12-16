@@ -4,12 +4,16 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from oa_configurator import (
+    Bindable,
     ResolvedDatabase,
     SchemaClaim,
+    database_config_name_of,
     find_table_in_other_schemas,
+    open_connection,
     physical_schema_of,
     qualified,
 )
+from oa_configurator.migrations import SpecAtSchema
 from omop_llm import supported_providers
 from sqlalchemy import (
     JSON,
@@ -22,10 +26,9 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
     inspect,
+    select,
 )
-from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, validates
-from sqlalchemy.sql.elements import KeyedColumnElement
 
 from omop_emb.backends.db_utils import table_for
 from omop_emb.backends.index_config import IndexConfig
@@ -313,7 +316,7 @@ def registry_writer_engine(
 
 
 def ensure_registry_table(engine: Engine) -> None:
-    """Create or upgrade the model registry table, in its own reserved schema.
+    """Create the model registry table, in its own reserved schema.
 
     The registry's schema is claimed and created by registry_writer_engine()
     at create_engine() time. This function only reads the
@@ -338,47 +341,44 @@ def ensure_registry_table(engine: Engine) -> None:
         If the registry schema has no registry table but another schema does.
     """
     with engine.begin() as connection:
-        registry_schema = resolve_registry_physical_schema(connection)
-        _reject_incompatible_registry(connection, registry_schema=registry_schema)
-        ModelRegistryBase.metadata.create_all(connection, tables=[table_for(ModelRegistry)])
-    _add_missing_columns(engine)
-
-
-def registry_has_column(bindable: Engine | Connection, column_name: str) -> bool:
-    """Whether the registry table on ``bindable`` has a column named ``column_name``."""
-    return column_name in {
-        column["name"]
-        for column in inspect(bindable).get_columns(
-            ModelRegistry.__tablename__, schema=resolve_registry_physical_schema(bindable)
+        _reject_incompatible_registry(
+            connection, registry_schema=resolve_registry_physical_schema(connection)
         )
-    }
+        ModelRegistryBase.metadata.create_all(connection, tables=[table_for(ModelRegistry)])
 
 
-def _add_missing_columns(engine: Engine) -> None:
-    """Add the nullable columns a registry created by an older omop-emb lacks.
+def store_is_new(bind: Bindable, spec_at_schema: SpecAtSchema) -> bool:
+    """Whether nothing of the store exists yet in one schema.
 
-    Each column is added once. Two writers racing to add it both succeed: the
-    one that loses finds the column present afterwards.
+    The registry schema is old when its registry table lacks a column of the
+    current layout or has rows. Another schema holds the store's embedding
+    tables and is old when the registry has rows for the store.
+
+    Parameters
+    ----------
+    bind : Engine, Connection or Session
+        Built through the registry engine functions, so it identifies its store.
+    spec_at_schema : SpecAtSchema
+        The store's migration spec at the schema to look at.
     """
-    for column in (ModelRegistry.__table__.c.storage_precision,):
-        if registry_has_column(engine, column.name):
-            continue
-        try:
-            with engine.begin() as connection:
-                connection.exec_driver_sql(_add_column_ddl(connection, column))
-        except DBAPIError:
-            if not registry_has_column(engine, column.name):
-                raise
-
-
-def _add_column_ddl(connection: Connection, column: KeyedColumnElement[Any]) -> str:
-    table = qualified(
-        connection,
-        ModelRegistry.__tablename__,
-        physical_schema=resolve_registry_physical_schema(connection),
-    )
-    name = connection.dialect.identifier_preparer.quote(column.name)
-    return f"ALTER TABLE {table} ADD COLUMN {name} {column.type.compile(connection.dialect)}"
+    with open_connection(bind) as connection:
+        schema = resolve_registry_physical_schema(connection)
+        inspector = inspect(connection)
+        if not inspector.has_table(ModelRegistry.__tablename__, schema=schema):
+            return True
+        rows = select(func.count()).select_from(ModelRegistry.__table__)
+        if REGISTRY_SCHEMA_KEY in spec_at_schema.tags:
+            present = {
+                column["name"]
+                for column in inspector.get_columns(ModelRegistry.__tablename__, schema=schema)
+            }
+            if not {column.name for column in ModelRegistry.__table__.columns} <= present:
+                return False
+        else:
+            rows = rows.where(
+                ModelRegistry.database_config_name == database_config_name_of(connection)
+            )
+        return connection.execute(rows).scalar_one() == 0
 
 
 _LEGACY_SIGNATURE_COLUMNS = frozenset({"model_name", "storage_identifier", "dimensions"})
@@ -414,9 +414,7 @@ def _reject_unreadable_local_registry(columns: set[str], schema: str | None) -> 
         raise LegacyRegistryError(
             f"The model registry in schema {schema!r} belongs to registries without "
             "per-store scoping (omop-emb before this release), so this version "
-            "cannot read it. The migration script is not available yet; see "
-            "https://github.com/AustralianCancerDataNetwork/oa-configurator/issues/40. "
-            f"Once it ships, run: {MIGRATION_COMMAND}"
+            f"cannot read it. Upgrade it with: {MIGRATION_COMMAND}"
         )
     if not _CURRENT_SIGNATURE_COLUMNS <= columns:
         raise LegacyRegistryError(
@@ -485,9 +483,7 @@ def _reject_incompatible_registry(connection: Connection, *, registry_schema: st
                 f"Found a registry without per-store scoping (omop-emb before this "
                 f"release) in schema {schema!r} while the current registry lives in "
                 f"{registry_schema!r}. This store's models would read back as an empty "
-                "catalogue. The migration script is not available yet; see "
-                "https://github.com/AustralianCancerDataNetwork/oa-configurator/issues/40. "
-                f"Once it ships, run: {MIGRATION_COMMAND}"
+                f"catalogue. Upgrade it with: {MIGRATION_COMMAND}"
             )
 
     if not present_here and elsewhere:

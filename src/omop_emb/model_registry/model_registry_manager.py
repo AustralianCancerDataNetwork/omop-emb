@@ -5,12 +5,11 @@ import logging
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from functools import cached_property
 
 from oa_configurator import Dialect, database_config_name_of
 from sqlalchemy import Engine, inspect, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, defer, sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 
 from omop_emb.backends.index_config import (
     RESERVED_METADATA_KEYS,
@@ -21,7 +20,6 @@ from omop_emb.backends.index_naming import IndexNames
 from omop_emb.config import MetricType, VectorPrecision
 from omop_emb.model_registry.model_registry_orm import (
     ModelRegistry,
-    registry_has_column,
     resolve_registry_physical_schema,
 )
 from omop_emb.model_registry.model_registry_types import EmbeddingModelRecord
@@ -227,10 +225,8 @@ class RegistryManager:
         """
         if not self.registry_available:
             return ()
-        stmt = (
-            select(ModelRegistry)
-            .options(*self._column_options)
-            .where(ModelRegistry.database_config_name == self._database_config_name)
+        stmt = select(ModelRegistry).where(
+            ModelRegistry.database_config_name == self._database_config_name
         )
         if model_name is not None:
             stmt = stmt.where(ModelRegistry.model_name == model_name)
@@ -463,30 +459,11 @@ class RegistryManager:
 
     def _fetch_row(self, session: Session, model_name: str) -> ModelRegistry | None:
         return session.scalar(
-            select(ModelRegistry)
-            .options(*self._column_options)
-            .where(
+            select(ModelRegistry).where(
                 ModelRegistry.database_config_name == self._database_config_name,
                 ModelRegistry.model_name == model_name,
             )
         )
-
-    @cached_property
-    def _has_storage_precision_column(self) -> bool:
-        """Whether the registry has the ``storage_precision`` column.
-
-        A registry written by an older omop-emb lacks it until a writer opens
-        the store. A reader works on such a registry and treats every
-        precision as unrecorded.
-        """
-        return registry_has_column(self._embedding_engine, "storage_precision")
-
-    @property
-    def _column_options(self) -> tuple:
-        """Query options that leave out the registry columns the table lacks."""
-        if self._has_storage_precision_column:
-            return ()
-        return (defer(ModelRegistry.storage_precision),)
 
     def _row_to_record(self, row: ModelRegistry) -> EmbeddingModelRecord:
         """Convert a SQLAlchemy ORM row to a dataclass record.
@@ -509,9 +486,7 @@ class RegistryManager:
             index_config=index_config,
             dimensions=row.dimensions,
             storage_identifier=row.storage_identifier,
-            storage_precision=(
-                row.storage_precision if self._has_storage_precision_column else None
-            ),
+            storage_precision=row.storage_precision,
             metadata=dict(row.details or {}),
             created_at=_as_utc(row.created_at),
             updated_at=_as_utc(row.updated_at),

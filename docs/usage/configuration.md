@@ -74,7 +74,7 @@ database        = "emb_db"
 faiss_cache_dir = "/data/faiss_cache"
 ```
 
-See [oa-configurator's Config Reference](https://AustralianCancerDataNetwork.github.io/oa-configurator/config-reference/#vector_storesname) for the full field list, and [Backend selection](backend-selection.md) for choosing between the two backends.
+See [oa-configurator's Config Reference](https://AustralianCancerDataNetwork.github.io/oa-configurator/config-reference/#vector_storesname) for the full field list, and [Backend selection](backend-selection.md) for choosing between the backends.
 
 ---
 

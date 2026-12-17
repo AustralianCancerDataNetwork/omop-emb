@@ -260,9 +260,28 @@ concept_filter = ConceptFilter(
 )
 ```
 
+`excluded_concept_ids`, `excluded_domains` and `excluded_vocabularies` leave concepts out and are applied before the top-k cut on every backend. A value cannot be both included and excluded.
+
 All fields are optional and combinable. `require_standard`, `include_classification` and `require_active` are stored as columns in the embedding table and are resolved entirely inside the primary backend, with no CDM round-trip at query time. `include_classification` has no effect without `require_standard`.
 
 ---
+
+## Concepts the CDM lacks
+
+The embedding store and the CDM are separate databases, and either can hold concepts the other lacks. By default a search covers every stored concept. With `cdm_concepts_only=True` it returns only concepts that are in both, which needs a `cdm_session_factory` and raises without one. This is a filter evaluated before the top-k cut, like every `ConceptFilter` field, so rows stay full: asking for 10 returns 10 when 10 eligible concepts exist.
+
+```python
+reader.get_nearest_concepts(query, k=10)  # every stored concept
+reader.get_nearest_concepts(query, k=10, cdm_concepts_only=True)  # CDM concepts only
+```
+
+`cdm_concepts_only` is accepted by `get_nearest_concepts`, `get_nearest_concepts_from_query_texts` and `get_similar_concepts`, and by `omop-emb search --cdm-concepts-only`.
+
+On the first such search the interface looks the stored concept IDs up in the CDM, one stored vocabulary at a time, and keeps the result. The lookup takes seconds on a store of 1.8M concepts, its cost follows the number of stored concepts and not the size of the CDM, and it holds the IDs as `int64` arrays. It is repeated when the model's registry row changes, which every write through this package does. A change to the CDM itself is not noticed. `refresh_cdm_scope()` compares again at once, returns the result and logs a gap again, so call it after a change in a long-lived process.
+
+A concept counts as held when the CDM has its concept ID. The vocabulary, domain, standardness and validity stored with an embedding are those at embedding time and are not compared, so a concept whose CDM values changed is still returned and still filtered by its stored values. `omop-emb add-embeddings` finds and updates those.
+
+When the CDM has every stored concept, queries are unchanged. Otherwise the filter lists whichever of the present and the missing concepts is shorter, together with any stored vocabulary of which the CDM has none, and a warning is logged once with the counts. On DuckDB an HNSW index is not used for a filtered search, so a gap there turns every search into an exhaustive scan. For a store that serves one CDM and can be written to, `omop-emb maintenance prune-embeddings` removes the rows the CDM lacks, after which the comparison finds no gap.
 
 ## Model backends and providers
 

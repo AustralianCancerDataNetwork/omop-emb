@@ -732,6 +732,14 @@ def search(
             rich_help_panel="Search Options",
         ),
     ] = False,
+    cdm_concepts_only: Annotated[
+        bool,
+        typer.Option(
+            "--cdm-concepts-only",
+            help="Only return concepts the CDM also holds. Needs a configured CDM.",
+            rich_help_panel="Search Options",
+        ),
+    ] = False,
 ):
 
     cfg = get_config()
@@ -751,6 +759,9 @@ def search(
         except (RuntimeError, ConfigurationError):
             cdm_sessions = None
             logger.info("CDM not configured; concept names will not be enriched in results.")
+        if cdm_sessions is None and cdm_concepts_only:
+            typer.echo("--cdm-concepts-only needs a configured CDM.")
+            raise typer.Exit(code=1)
         _search(
             queries_generator,
             store=store,
@@ -765,6 +776,7 @@ def search(
             domains=domains,
             vocabularies=vocabularies,
             distinct=distinct,
+            cdm_concepts_only=cdm_concepts_only,
         )
 
 
@@ -783,6 +795,7 @@ def _search(
     domains: list[str] | None,
     vocabularies: list[str] | None,
     distinct: bool,
+    cdm_concepts_only: bool = False,
 ) -> None:
     """Print the nearest concepts for each query, batch by batch."""
 
@@ -810,6 +823,7 @@ def _search(
             concept_filter=concept_filter,
             k=k,
             distinct=distinct,
+            cdm_concepts_only=cdm_concepts_only,
         )
         for query_id, (query_text, matches_per_query) in enumerate(
             zip(batched_queries, batched_matches)

@@ -65,6 +65,8 @@ HNSWIndexConfig(
 )
 ```
 
+Searches with `cdm_concepts_only` are filtered searches, see [Concepts the CDM lacks](interface-guide.md#concepts-the-cdm-lacks). On DuckDB VSS they always exact-scan.
+
 The HNSW workflow is always: **register (FLAT) → ingest → rebuild index**:
 
 ```python

@@ -14,10 +14,11 @@ pytest.importorskip("pgvector", reason="omop-emb[pgvector] not installed: skippi
 
 from omop_alchemy.cdm.query import ConceptFilter
 
-from omop_emb.backends.db_utils import apply_concept_filter_where, table_for
+from omop_emb.backends.db_utils import table_for
 from omop_emb.backends.index_config import FlatIndexConfig, HNSWIndexConfig
 from omop_emb.backends.index_naming import IndexNames
 from omop_emb.backends.pgvector.pg_sql import (
+    apply_concept_filter,
     column_type_for,
     default_storage_precision,
     hnsw_index_ddl,
@@ -239,9 +240,9 @@ class TestSingleDomainFilter:
     @staticmethod
     def _where(domains: tuple[str, ...], *, inline: bool) -> str:
         table = pg_embedding_table_descriptor(_record(), VectorPrecision.FLOAT32)
-        stmt = apply_concept_filter_where(
+        stmt = apply_concept_filter(
             sa.select(table.concept_id),
-            sa.inspect(table).columns,
+            table,
             ConceptFilter(domains=domains),
             inline_single_domain=inline,
         )

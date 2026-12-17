@@ -26,8 +26,10 @@ Design
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace as dc_replace
+from datetime import datetime
 from typing import (
     TYPE_CHECKING,
 )
@@ -51,6 +53,7 @@ from omop_emb.backends.base_backend import (
 from omop_emb.backends.index_config import IndexConfig
 from omop_emb.config import BackendType, MetricType, SearchMode, VectorPrecision
 from omop_emb.utils.cdm import (
+    CDMScope,
     CDMSessionFactory,
     count_missing_concepts,
     fetch_cdm_concepts_for_filter,
@@ -141,6 +144,9 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         self._canonical_model_name = canonical_model_name
         self._k = k
         self._cdm_session_factory = cdm_session_factory
+        self._cdm_scope: tuple[datetime | None, CDMScope] | None = None
+        self._cdm_scope_lock = threading.Lock()
+        self._cdm_gap_reported = False
 
         self._faiss_cache: FAISSCache | None = None
         if faiss_cache_dir is not None:
@@ -279,6 +285,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         search_mode: SearchMode = SearchMode.APPROXIMATE,
         distinct: bool = False,
         exclude_concept_ids: Sequence[int] | None = None,
+        cdm_concepts_only: bool = False,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         """Return nearest stored concepts for each query embedding row.
 
@@ -306,6 +313,11 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         exclude_concept_ids : Sequence[int], optional
             One concept ID per query row, left out of that row's matches
             before any collapsing.
+        cdm_concepts_only : bool, optional
+            Return only concepts the CDM also holds, compared by concept ID.
+            It is evaluated before the top-k cut, so rows stay full, and needs
+            the interface to have a CDM session factory. See
+            :meth:`refresh_cdm_scope`. The default searches every stored concept.
 
         Returns
         -------
@@ -323,6 +335,8 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
             interface.
         """
         effective_k = _resolve_k(k, self._k)
+        if cdm_concepts_only:
+            concept_filter = self._narrow_to_cdm(concept_filter)
 
         faiss_cache = self._faiss_cache
         if faiss_cache is not None:
@@ -386,6 +400,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         faiss_index_config: IndexConfig | None = None,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
         distinct: bool = False,
+        cdm_concepts_only: bool = False,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         """Embed *query_texts* then search for nearest concepts."""
         if model_backend is None:
@@ -407,6 +422,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
             faiss_index_config=faiss_index_config,
             search_mode=search_mode,
             distinct=distinct,
+            cdm_concepts_only=cdm_concepts_only,
         )
 
     def get_embeddings_by_concept_ids(
@@ -427,6 +443,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
         faiss_index_config: IndexConfig | None = None,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
         distinct: bool = False,
+        cdm_concepts_only: bool = False,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         """Return nearest stored concepts for one or more already-embedded concepts.
 
@@ -455,6 +472,8 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
             Keep one match per concept name, as in :meth:`get_nearest_concepts`.
             The query concept is removed first, so a same-name concept can
             still appear once.
+        cdm_concepts_only : bool, optional
+            Return only concepts the CDM also holds, as in :meth:`get_nearest_concepts`.
 
         Returns
         -------
@@ -488,6 +507,7 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
             search_mode=search_mode,
             distinct=distinct,
             exclude_concept_ids=ids,
+            cdm_concepts_only=cdm_concepts_only,
         )
 
     def get_joint_embedding(
@@ -710,6 +730,75 @@ class EmbeddingReaderInterface[S: EmbeddingStoreReader]:
                 output = dict(list(output.items())[: limit - yielded])
             if output:
                 yield output
+
+    # ------------------------------------------------------------------
+    # CDM scope
+    # ------------------------------------------------------------------
+
+    def refresh_cdm_scope(self) -> CDMScope | None:
+        """Compare the stored concepts with the CDM again and return the result.
+
+        The comparison is made on the first search with ``cdm_concepts_only`` and
+        again when the model's registry row changes, which happens on every write
+        through this package. A change to the CDM itself is not noticed, so call
+        this after loading or removing CDM concepts in a long-lived process. A gap
+        is logged again.
+
+        Returns
+        -------
+        CDMScope or None
+            ``None`` if the model is not registered.
+
+        Raises
+        ------
+        ValueError
+            If the interface was built without ``cdm_session_factory``.
+        """
+        with self._cdm_scope_lock:
+            self._cdm_scope = None
+            self._cdm_gap_reported = False
+        return self._current_cdm_scope()
+
+    def _narrow_to_cdm(self, concept_filter: ConceptFilter | None) -> ConceptFilter | None:
+        """Limit *concept_filter* to the stored concepts the CDM also holds.
+
+        Returns *concept_filter* unchanged for an unregistered model or when the CDM
+        has every stored concept.
+        """
+        scope = self._current_cdm_scope()
+        return concept_filter if scope is None else scope.narrow(concept_filter)
+
+    def _current_cdm_scope(self) -> CDMScope | None:
+        """Return the comparison with the CDM, building it if it is missing or out of date."""
+        cdm_session_factory = self._require_cdm()
+        record = self._backend.get_registered_model(model_name=self.canonical_model_name)
+        if record is None:
+            return None
+        with self._cdm_scope_lock:
+            if self._cdm_scope is not None and self._cdm_scope[0] == record.updated_at:
+                return self._cdm_scope[1]
+            scope = CDMScope.build(
+                self._backend,
+                model_name=self.canonical_model_name,
+                cdm_session_factory=cdm_session_factory,
+            )
+            self._cdm_scope = (record.updated_at, scope)
+            if scope.concept_filter is not None and not self._cdm_gap_reported:
+                self._cdm_gap_reported = True
+                logger.warning(self._gap_message(scope, record))
+            return scope
+
+    def _gap_message(self, scope: CDMScope, record: EmbeddingModelRecord) -> str:
+        message = (
+            f"Embedding store for {self.canonical_model_name!r}: {scope.describe_gap()}. "
+            "Searches with cdm_concepts_only leave them out. The stored vocabulary, domain and "
+            "flags are as of embedding; 'omop-emb add-embeddings' refreshes the ones that changed in the CDM. "
+            "For a store that serves one CDM and can be written to, "
+            "'omop-emb maintenance prune-embeddings' removes the rows the CDM lacks."
+        )
+        if self.backend_type == BackendType.DUCKDBVSS and record.index_config.is_approximate:
+            message += " DuckDB scans every vector for a filtered search, so it no longer uses the HNSW index."
+        return message
 
     # ------------------------------------------------------------------
     # CDM enrichment (internal)
@@ -1075,6 +1164,7 @@ class EmbeddingWriterInterface(EmbeddingReaderInterface[EmbeddingBackend]):
         faiss_index_config: IndexConfig | None = None,
         search_mode: SearchMode = SearchMode.APPROXIMATE,
         distinct: bool = False,
+        cdm_concepts_only: bool = False,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         return super().get_nearest_concepts_from_query_texts(
             query_texts=query_texts,
@@ -1085,4 +1175,5 @@ class EmbeddingWriterInterface(EmbeddingReaderInterface[EmbeddingBackend]):
             faiss_index_config=faiss_index_config,
             search_mode=search_mode,
             distinct=distinct,
+            cdm_concepts_only=cdm_concepts_only,
         )

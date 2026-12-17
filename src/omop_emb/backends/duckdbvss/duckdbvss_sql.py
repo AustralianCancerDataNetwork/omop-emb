@@ -54,7 +54,7 @@ from omop_alchemy.cdm.query import ConceptFilter
 from omop_alchemy.statements import in_values
 
 from omop_emb.backends.base_backend import ConceptEmbeddingRecord
-from omop_emb.backends.db_utils import apply_concept_filter_where, table_for
+from omop_emb.backends.db_utils import concept_columns, table_for
 from omop_emb.backends.embedding_table import (
     EMBEDDING_COLUMN_NAME,
     ConceptEmbeddingMixin,
@@ -318,7 +318,7 @@ def _build_knn_stmt(
         # VSS only rewrites a distance-only ORDER BY into an HNSW index scan.
         stmt = stmt.order_by(embedding_table.concept_id)
     if concept_filter is not None:
-        stmt = apply_concept_filter_where(stmt, inspect(embedding_table).columns, concept_filter)
+        stmt = concept_filter.apply(stmt, concept_columns(inspect(embedding_table).columns))
     return stmt
 
 
@@ -366,7 +366,7 @@ def query_concept_ids_matching_filter(
 ) -> set[int]:
     """Return every ``concept_id`` satisfying *concept_filter*."""
     stmt = select(embedding_table.concept_id)
-    stmt = apply_concept_filter_where(stmt, inspect(embedding_table).columns, concept_filter)
+    stmt = concept_filter.apply(stmt, concept_columns(inspect(embedding_table).columns))
     rows = session.execute(stmt).all()
     return {int(row[0]) for row in rows}
 
@@ -386,7 +386,7 @@ def query_concept_filter_metadata(
         embedding_table.is_valid,
         embedding_table.is_classification,
     )
-    stmt = apply_concept_filter_where(stmt, inspect(embedding_table).columns, concept_filter)
+    stmt = concept_filter.apply(stmt, concept_columns(inspect(embedding_table).columns))
     return session.execute(stmt).all()
 
 

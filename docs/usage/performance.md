@@ -52,6 +52,8 @@ The filtered column uses a domain, standard and valid filter that keeps 6% of th
 
 The default approximate search may return fewer than `k` neighbours even when more eligible concepts exist. Use `SearchMode.EXHAUSTIVE` when you need to evaluate every eligible vector. A short exhaustive result means the eligible set contains fewer than `k` concepts. Filtered DuckDB queries always pay the cost of an exhaustive scan.
 
+With `cdm_concepts_only`, a store holding concepts the CDM lacks is searched with a filter, see [Concepts the CDM lacks](interface-guide.md#concepts-the-cdm-lacks). The filter lists the shorter of the present and the missing concepts, so on pgvector the cost follows that list. In a 200k-row HNSW test, excluding 100 or 10,000 IDs took 1.9 or 6 ms against 2.4 ms unfiltered with the index kept, and a 200,000-ID inclusion took 98 ms from sending and planning the list. DuckDB scans every vector for any filter. Remove the rows with `maintenance prune-embeddings` to search unfiltered again.
+
 A Docker Compose service for a store above 100,000 vectors:
 
 ```yaml

@@ -6,6 +6,7 @@ import logging
 import math
 import re
 from collections.abc import Sequence
+from dataclasses import replace
 
 import numpy as np
 from numpy import ndarray
@@ -33,7 +34,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
 from omop_emb.backends.base_backend import ConceptEmbeddingRecord
-from omop_emb.backends.db_utils import apply_concept_filter_where
+from omop_emb.backends.db_utils import concept_columns
 from omop_emb.backends.embedding_table import CONCEPT_METADATA_COLUMNS, EMBEDDING_COLUMN_NAME
 from omop_emb.config import MetricType
 from omop_emb.utils.embedding_utils import EmbeddingArray
@@ -373,8 +374,40 @@ def _build_knn_stmt(
     )
 
     if concept_filter is not None:
-        stmt = apply_concept_filter_where(stmt, table.c, concept_filter)
+        stmt = _apply_knn_filter(stmt, table, concept_filter)
 
+    return stmt
+
+
+def _apply_knn_filter(stmt: Select, table: Table, concept_filter: ConceptFilter) -> Select:
+    """Apply a filter so that vec0 evaluates every constraint before its top-k cut.
+
+    vec0 applies ``NOT IN`` after the cut, which returns short rows. Excluded
+    vocabularies and domains become one ``!=`` each. Excluded concept IDs
+    become a ``concept_id IN`` over the stored IDs that are not excluded,
+    which needs no extra constraint when ``concept_ids`` is set, since the
+    filter never lists a concept in both.
+    """
+    # The exclusions are applied below in the form vec0 evaluates before its cut.
+    inclusions = replace(
+        concept_filter,
+        excluded_concept_ids=None,
+        excluded_domains=None,
+        excluded_vocabularies=None,
+    )
+    stmt = inclusions.apply(stmt, concept_columns(table.c))
+    for vocabulary in concept_filter.excluded_vocabularies or ():
+        stmt = stmt.where(table.c.vocabulary_id != vocabulary)
+    for domain in concept_filter.excluded_domains or ():
+        stmt = stmt.where(table.c.domain_id != domain)
+    if concept_filter.excluded_concept_ids and concept_filter.concept_ids is None:
+        stmt = stmt.where(
+            table.c.concept_id.in_(
+                select(table.c.concept_id).where(
+                    ~in_values(table.c.concept_id, concept_filter.excluded_concept_ids)
+                )
+            )
+        )
     return stmt
 
 
@@ -433,7 +466,7 @@ def query_concept_ids_matching_filter(
     """Return every ``concept_id`` in `table` satisfying `concept_filter`.
     Used to build an exact FAISS pre-filter set, not for ranking.
     """
-    stmt = apply_concept_filter_where(select(table.c.concept_id), table.c, concept_filter)
+    stmt = concept_filter.apply(select(table.c.concept_id), concept_columns(table.c))
     rows = session.execute(stmt).all()
     return {int(row[0]) for row in rows}
 

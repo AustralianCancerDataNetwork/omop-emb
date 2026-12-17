@@ -16,6 +16,7 @@ import functools
 import logging
 import typing
 from collections.abc import Sequence
+from dataclasses import replace
 
 import numpy as np
 from numpy import ndarray
@@ -36,6 +37,7 @@ from sqlalchemy import (
     Select,
     Table,
     and_,
+    bindparam,
     cast,
     delete,
     func,
@@ -48,7 +50,7 @@ from sqlalchemy.schema import DropTable
 from sqlalchemy.sql.elements import ColumnElement
 
 from omop_emb.backends.base_backend import ConceptEmbeddingRecord
-from omop_emb.backends.db_utils import apply_concept_filter_where, table_for
+from omop_emb.backends.db_utils import concept_columns, table_for
 from omop_emb.backends.embedding_table import (
     EMBEDDING_COLUMN_NAME,
     ConceptEmbeddingMixin,
@@ -376,6 +378,48 @@ def _bypass_vector_index(session: Session) -> None:
     session.execute(text("SET LOCAL enable_indexscan = off"))
 
 
+def apply_concept_filter(
+    stmt: Select,
+    embedding_table: type[PGEmbeddingTable],
+    concept_filter: ConceptFilter,
+    *,
+    inline_single_domain: bool = False,
+) -> Select:
+    """Apply *concept_filter* to a statement on *embedding_table*.
+
+    Parameters
+    ----------
+    stmt : Select
+    embedding_table : type[PGEmbeddingTable]
+    concept_filter : ConceptFilter
+    inline_single_domain : bool, optional
+        Compare a filter with exactly one domain by equality with the domain
+        written into the statement. The database can then prove that the
+        query implies the predicate of a partial index, which it cannot for a
+        bound parameter.
+
+    Returns
+    -------
+    Select
+    """
+    table_columns = inspect(embedding_table).columns
+    if (
+        inline_single_domain
+        and concept_filter.domains is not None
+        and len(concept_filter.domains) == 1
+    ):
+        (domain,) = concept_filter.domains
+        # The domain is compared here instead, so the filter must not constrain it again.
+        concept_filter = replace(concept_filter, domains=None)
+        stmt = stmt.where(
+            table_columns.domain_id
+            == bindparam(
+                None, str(domain), type_=table_columns.domain_id.type, literal_execute=True
+            )
+        )
+    return concept_filter.apply(stmt, concept_columns(table_columns))
+
+
 def query_nearest_concept_ids(
     session: Session,
     embedding_table: type[PGEmbeddingTable],
@@ -448,11 +492,8 @@ def query_nearest_concept_ids(
     )
 
     if concept_filter is not None:
-        stmt = apply_concept_filter_where(
-            stmt,
-            inspect(embedding_table).columns,
-            concept_filter,
-            inline_single_domain=inline_single_domain,
+        stmt = apply_concept_filter(
+            stmt, embedding_table, concept_filter, inline_single_domain=inline_single_domain
         )
 
     if has_approximate_index and search_mode == SearchMode.APPROXIMATE:
@@ -482,7 +523,7 @@ def query_concept_ids_matching_filter(
 ) -> set[int]:
     """Return every ``concept_id`` satisfying *concept_filter*."""
     stmt = select(embedding_table.concept_id)
-    stmt = apply_concept_filter_where(stmt, inspect(embedding_table).columns, concept_filter)
+    stmt = apply_concept_filter(stmt, embedding_table, concept_filter)
     rows = session.execute(stmt).all()
     return {int(row[0]) for row in rows}
 
@@ -506,7 +547,7 @@ def query_concept_filter_metadata(
         embedding_table.is_valid,
         embedding_table.is_classification,
     )
-    stmt = apply_concept_filter_where(stmt, inspect(embedding_table).columns, concept_filter)
+    stmt = apply_concept_filter(stmt, embedding_table, concept_filter)
     return session.execute(stmt).all()
 
 

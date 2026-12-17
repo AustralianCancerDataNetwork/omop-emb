@@ -2,15 +2,8 @@
 
 from typing import Any
 
-from omop_alchemy.cdm.query import ConceptFilter
-from omop_alchemy.statements import in_values
-from sqlalchemy import (
-    Column,
-    Select,
-    Table,
-    bindparam,
-    or_,
-)
+from omop_alchemy.cdm.query import ConceptColumns
+from sqlalchemy import Column, Table
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.sql.base import ColumnCollection
 
@@ -40,51 +33,25 @@ def table_for(model: type[DeclarativeBase]) -> Table:
     return table
 
 
-def apply_concept_filter_where(
-    stmt: Select,
-    columns: ColumnCollection[str, Column[Any]],
-    concept_filter: ConceptFilter,
-    *,
-    inline_single_domain: bool = False,
-) -> Select:
-    """Apply concept_filter's WHERE-clause constraints to stmt.
+def concept_columns(columns: ColumnCollection[str, Column[Any]]) -> ConceptColumns:
+    """Return the filterable concept columns of an embedding table.
 
     Parameters
     ----------
-    stmt : Select
     columns : ColumnCollection[str, Column[Any]]
         ``embedding_table.c`` (Core) or ``sa.inspect(embedding_table).columns``
         (ORM). Both expose the TEmbeddingTable columns as real ``Column`` objects.
-    concept_filter : ConceptFilter
-    inline_single_domain : bool, optional
-        Compare a filter with exactly one domain by equality with the domain
-        written into the statement. The database can then prove that the
-        query implies the predicate of a partial index, which it cannot for a
-        bound parameter.
 
     Returns
     -------
-    Select
+    ConceptColumns
+        Columns to pass to ``ConceptFilter.apply``.
     """
-    if concept_filter.concept_ids is not None:
-        stmt = stmt.where(in_values(columns.concept_id, concept_filter.concept_ids))
-    if concept_filter.domains is not None:
-        if inline_single_domain and len(concept_filter.domains) == 1:
-            (domain,) = concept_filter.domains
-            stmt = stmt.where(
-                columns.domain_id
-                == bindparam(None, str(domain), type_=columns.domain_id.type, literal_execute=True)
-            )
-        else:
-            stmt = stmt.where(in_values(columns.domain_id, concept_filter.domains))
-    if concept_filter.vocabularies is not None:
-        stmt = stmt.where(in_values(columns.vocabulary_id, concept_filter.vocabularies))
-    if concept_filter.require_standard:
-        stmt = stmt.where(
-            or_(columns.is_standard == True, columns.is_classification == True)
-            if concept_filter.include_classification
-            else columns.is_standard == True
-        )
-    if concept_filter.require_active:
-        stmt = stmt.where(columns.is_valid == True)
-    return stmt
+    return ConceptColumns(
+        concept_id=columns.concept_id,
+        domain_id=columns.domain_id,
+        vocabulary_id=columns.vocabulary_id,
+        is_standard=columns.is_standard,
+        is_classification=columns.is_classification,
+        is_valid=columns.is_valid,
+    )

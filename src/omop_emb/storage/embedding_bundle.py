@@ -23,18 +23,16 @@ instead of materialising the full array in memory)::
     is_standard      bool     (n,)
     is_valid         bool     (n,)
     is_classification bool    (n,)
+    concept_class_ids str     (n,)
 
 Root attributes::
 
     schema_version, omop_emb_version, model_name, dimensions,
     provider_type, index_config, row_count, exported_at
 
-Schema versions 1 and 2 have no ``is_classification`` dataset. Reading one
-treats every concept as not a classification concept.
-
-Schema version 1 additionally stored ``metric_type``: the HNSW metric, or a
-``cosine`` placeholder for FLAT. Reading a version 1 bundle checks it
-against ``index_config`` and then discards it.
+Only the current schema version is read. A bundle of an older version has to
+be imported with the omop-emb release that wrote it, the store upgraded with
+``omop-emb migrate upgrade``, and the model exported again.
 """
 
 from __future__ import annotations
@@ -56,13 +54,11 @@ from tqdm import tqdm
 from omop_emb.backends.base_backend import EmbeddingBackend, EmbeddingStoreReader
 from omop_emb.backends.embedding_table import ConceptEmbeddingRecord
 from omop_emb.backends.index_config import HNSWIndexConfig, IndexConfig, index_config_from_dict
-from omop_emb.config import MetricType, VectorPrecision
+from omop_emb.config import VectorPrecision
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 3
-SUPPORTED_SCHEMA_VERSIONS = (1, 2, 3)
-CLASSIFICATION_SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 CONCEPT_IDS = "concept_ids"
 EMBEDDINGS = "embeddings"
@@ -71,6 +67,7 @@ VOCABULARY_IDS = "vocabulary_ids"
 IS_STANDARD = "is_standard"
 IS_VALID = "is_valid"
 IS_CLASSIFICATION = "is_classification"
+CONCEPT_CLASS_IDS = "concept_class_ids"
 
 REQUIRED_DATASETS = (
     CONCEPT_IDS,
@@ -80,13 +77,13 @@ REQUIRED_DATASETS = (
     IS_STANDARD,
     IS_VALID,
     IS_CLASSIFICATION,
+    CONCEPT_CLASS_IDS,
 )
 
 ATTR_SCHEMA_VERSION = "schema_version"
 ATTR_OMOP_EMB_VERSION = "omop_emb_version"
 ATTR_MODEL_NAME = "model_name"
 ATTR_DIMENSIONS = "dimensions"
-ATTR_V1_METRIC_TYPE = "metric_type"
 ATTR_PROVIDER_TYPE = "provider_type"
 ATTR_INDEX_CONFIG = "index_config"
 ATTR_STORAGE_PRECISION = "storage_precision"
@@ -119,13 +116,6 @@ def get_required_attribute(attrs: h5py.AttributeManager, attr_name: str) -> str:
     if attr_name not in attrs:
         raise BundleCorruptionError(f"Bundle is missing required attribute '{attr_name}'.")
     return str(attrs[attr_name])
-
-
-def required_datasets(version: int) -> tuple[str, ...]:
-    """Datasets a bundle of schema *version* holds."""
-    if version >= CLASSIFICATION_SCHEMA_VERSION:
-        return REQUIRED_DATASETS
-    return tuple(name for name in REQUIRED_DATASETS if name != IS_CLASSIFICATION)
 
 
 def get_required_dataset(f: h5py.File, ds_name: str) -> h5py.Dataset:
@@ -168,23 +158,20 @@ class BundleMetadata:
 
     @classmethod
     def from_h5_attrs(cls, attrs: h5py.AttributeManager) -> BundleMetadata:
-        """Read the attributes of a bundle of any supported schema version.
+        """Read the attributes of a bundle of the current schema version.
 
         Raises
         ------
         BundleCorruptionError
-            If an attribute is missing, or a version 1 HNSW bundle's metric
-            disagrees with its index_config.
+            If an attribute is missing.
         UnsupportedBundleVersionError
-            If the schema version is not supported.
+            If the schema version is not the current one.
         """
-        version = _schema_version(attrs)
+        _check_schema_version(attrs)
         index_config_dict = json.loads(get_required_attribute(attrs, ATTR_INDEX_CONFIG))
         index_config = index_config_from_dict(
             index_config_dict.get("index_type"), index_config_dict
         )
-        if version == 1:
-            _check_v1_metric(attrs, index_config)
         return cls(
             model_name=get_required_attribute(attrs, ATTR_MODEL_NAME),
             dimensions=int(get_required_attribute(attrs, ATTR_DIMENSIONS)),
@@ -200,31 +187,14 @@ class BundleMetadata:
         )
 
 
-def _schema_version(attrs: h5py.AttributeManager) -> int:
-    """Return the bundle's schema version, raising if it is missing or unsupported."""
+def _check_schema_version(attrs: h5py.AttributeManager) -> None:
+    """Raise if the bundle's schema version is missing or not the current one."""
     version = int(get_required_attribute(attrs, ATTR_SCHEMA_VERSION))
-    if version not in SUPPORTED_SCHEMA_VERSIONS:
+    if version != SCHEMA_VERSION:
         raise UnsupportedBundleVersionError(
-            f"Bundle schema version {version} is not supported; this omop-emb reads "
-            f"versions {list(SUPPORTED_SCHEMA_VERSIONS)}."
-        )
-    return version
-
-
-def _check_v1_metric(attrs: h5py.AttributeManager, index_config: IndexConfig) -> None:
-    """Check a version 1 bundle's metric_type against its index_config.
-
-    Version 1 wrote the HNSW metric, or ``cosine`` as a placeholder for FLAT.
-    """
-    if ATTR_V1_METRIC_TYPE not in attrs:
-        raise BundleCorruptionError(
-            f"Version 1 bundle is missing required attribute '{ATTR_V1_METRIC_TYPE}'."
-        )
-    metric_type = MetricType(str(attrs[ATTR_V1_METRIC_TYPE]))
-    if index_config.metric_type is not None and metric_type != index_config.metric_type:
-        raise BundleCorruptionError(
-            f"Version 1 bundle has metric_type '{metric_type.value}' but its index_config "
-            f"is built for '{index_config.metric_type.value}'."
+            f"Bundle schema version {version} is not supported; this omop-emb reads only "
+            f"version {SCHEMA_VERSION}. Import it with the omop-emb release that wrote it, run "
+            "`omop-emb migrate upgrade` on that store and export the model again."
         )
 
 
@@ -243,6 +213,7 @@ class EmbeddingBatch:
     is_standard: list[bool]
     is_valid: list[bool]
     is_classification: list[bool]
+    concept_class_ids: list[str]
 
 
 def stream_embedding_batches(
@@ -278,12 +249,14 @@ def stream_embedding_batches(
             is_standard=[r.is_standard for r in batch_records],
             is_valid=[r.is_valid for r in batch_records],
             is_classification=[r.is_classification for r in batch_records],
+            concept_class_ids=[r.concept_class_id for r in batch_records],
         )
 
 
 def validate_bundle(f: h5py.File) -> None:
     """Raise :class:`BundleCorruptionError` if *f* doesn't match the bundle schema."""
-    datasets = required_datasets(_schema_version(f.attrs))
+    _check_schema_version(f.attrs)
+    datasets = REQUIRED_DATASETS
     missing_attrs = [a for a in REQUIRED_ATTRS if a not in f.attrs]
     missing_datasets = [d for d in datasets if d not in f]
     if missing_attrs or missing_datasets:
@@ -388,6 +361,13 @@ def export_bundle(
         classification_ds = f.create_dataset(
             IS_CLASSIFICATION, shape=(n,), maxshape=(n,), dtype="bool", chunks=(chunk_rows,)
         )
+        concept_class_ds = f.create_dataset(
+            CONCEPT_CLASS_IDS,
+            shape=(n,),
+            maxshape=(n,),
+            dtype=h5py.string_dtype(),
+            chunks=(chunk_rows,),
+        )
 
         cursor = 0
         for batch in tqdm(
@@ -404,6 +384,7 @@ def export_bundle(
             standard_ds[cursor:end] = batch.is_standard
             valid_ds[cursor:end] = batch.is_valid
             classification_ds[cursor:end] = batch.is_classification
+            concept_class_ds[cursor:end] = batch.concept_class_ids
             cursor = end
 
         if cursor < n:
@@ -610,11 +591,8 @@ def import_bundle(
         vocab_ds = get_required_dataset(f, VOCABULARY_IDS).asstr()
         standard_ds = get_required_dataset(f, IS_STANDARD)
         valid_ds = get_required_dataset(f, IS_VALID)
-        classification_ds = (
-            get_required_dataset(f, IS_CLASSIFICATION)
-            if IS_CLASSIFICATION in required_datasets(_schema_version(f.attrs))
-            else None
-        )
+        classification_ds = get_required_dataset(f, IS_CLASSIFICATION)
+        concept_class_ds = get_required_dataset(f, CONCEPT_CLASS_IDS).asstr()
         n = meta.row_count
 
         def _batches():
@@ -625,9 +603,8 @@ def import_bundle(
                 vocabs = vocab_ds[start:end]
                 standards = standard_ds[start:end]
                 valids = valid_ds[start:end]
-                classifications = (
-                    classification_ds[start:end] if classification_ds is not None else None
-                )
+                classifications = classification_ds[start:end]
+                concept_classes = concept_class_ds[start:end]
                 records = [
                     ConceptEmbeddingRecord(
                         concept_id=int(cids[i]),
@@ -635,9 +612,8 @@ def import_bundle(
                         vocabulary_id=str(vocabs[i]),
                         is_standard=bool(standards[i]),
                         is_valid=bool(valids[i]),
-                        is_classification=bool(classifications[i])
-                        if classifications is not None
-                        else False,
+                        is_classification=bool(classifications[i]),
+                        concept_class_id=str(concept_classes[i]),
                     )
                     for i in range(end - start)
                 ]

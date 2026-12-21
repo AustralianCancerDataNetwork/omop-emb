@@ -1,8 +1,7 @@
-"""Committed HDF5 export bundles, one per schema version and index kind, and what they hold.
+"""Committed HDF5 export bundles, one per index kind, and what they hold.
 
-Each file was written by ``export_bundle`` of the release that defines its schema version, run
-against a stub backend serving the content below: version 1 by omop-emb 2.1.0, version 2 by
-3.2.2 and version 3 by the current code.
+Each file was written by ``export_bundle`` run against a stub backend serving the content below.
+Add a file per schema version when the schema changes and the older version stays readable.
 """
 
 from __future__ import annotations
@@ -24,6 +23,13 @@ VOCABULARY_IDS = ["SNOMED", "SNOMED", "RxNorm", "RxNorm", "SNOMED"]
 IS_STANDARD = [True, True, True, False, True]
 IS_VALID = [True, True, True, True, False]
 IS_CLASSIFICATION = [False, False, False, False, True]
+CONCEPT_CLASS_IDS = [
+    "Clinical Finding",
+    "Disorder",
+    "Ingredient",
+    "Clinical Drug",
+    "Clinical Finding",
+]
 EMBEDDINGS = np.array(
     [
         [3.0, 0.0, 0.0, 0.0],
@@ -59,12 +65,7 @@ class BundleFixture:
     def path(self) -> Path:
         return BUNDLE_DIR / self.filename
 
-    @property
-    def classification_ids(self) -> list[int]:
-        """Concept ids the bundle marks as classification concepts."""
-        return [i for i, flag in zip(CONCEPT_IDS, IS_CLASSIFICATION) if flag and self.version >= 3]
-
 
 FIXTURES = tuple(
-    BundleFixture(version, index) for version in (1, 2, 3) for index in ("flat", "hnsw")
+    BundleFixture(version, index) for version in (4,) for index in ("flat", "hnsw")
 )

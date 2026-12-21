@@ -413,6 +413,49 @@ class SharedBackendTests:
         returned_ids = {r.concept_id for r in results[0]}
         assert returned_ids == {HYPERTENSION_ID, ASPIRIN_ID}
 
+    def test_knn_concept_class_filter(self, backend: EmbeddingBackend):
+        upsert_all(backend)
+        results = backend.get_nearest_concepts(
+            model_name=MODEL_NAME,
+            metric_type=MetricType.COSINE,
+            query_embeddings=QUERY_EMBEDDING,
+            concept_filter=ConceptFilter(concept_classes=("Clinical Finding", "Ingredient")),
+        )
+        assert {r.concept_id for r in results[0]} == {HYPERTENSION_ID, ASPIRIN_ID}
+
+    def test_knn_excluded_concept_class_fills_k(self, backend: EmbeddingBackend):
+        """The closest concept is in the excluded class, and k still comes back full."""
+        upsert_all(backend)
+        results = backend.get_nearest_concepts(
+            model_name=MODEL_NAME,
+            metric_type=MetricType.COSINE,
+            query_embeddings=QUERY_EMBEDDING,
+            k=2,
+            concept_filter=ConceptFilter(excluded_concept_classes=("Disorder",)),
+        )
+        assert [r.concept_id for r in results[0]] == [HYPERTENSION_ID, ASPIRIN_ID]
+
+    def test_concept_filter_metadata_holds_the_concept_class(self, backend: EmbeddingBackend):
+        upsert_all(backend)
+        stored = backend.get_concept_filter_metadata(
+            model_name=MODEL_NAME, concept_ids=[r.concept_id for r in CONCEPT_RECORDS]
+        )
+        assert {cid: record.concept_class_id for cid, record in stored.items()} == {
+            record.concept_id: record.concept_class_id for record in CONCEPT_RECORDS
+        }
+
+    def test_upsert_updates_the_concept_class(self, backend: EmbeddingBackend):
+        upsert_all(backend)
+        backend.upsert_embeddings(
+            model_name=MODEL_NAME,
+            records=[replace(CONCEPT_RECORDS[0], concept_class_id="Disorder")],
+            embeddings=CONCEPT_EMBEDDINGS[:1],
+        )
+        stored = backend.get_concept_filter_metadata(
+            model_name=MODEL_NAME, concept_ids=[HYPERTENSION_ID]
+        )
+        assert stored[HYPERTENSION_ID].concept_class_id == "Disorder"
+
     def test_knn_require_standard_filter(self, backend: EmbeddingBackend):
         upsert_all(backend)
         results = backend.get_nearest_concepts(

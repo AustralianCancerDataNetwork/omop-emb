@@ -5,6 +5,7 @@ The embedding table carries filter columns alongside the vector:
   - ``vocabulary_id`` TEXT    (OMOP vocabulary)
   - ``is_standard``   BOOLEAN (standard_concept is 'S')
   - ``is_classification`` BOOLEAN (standard_concept is 'C')
+  - ``concept_class_id`` TEXT   (OMOP concept class, empty when unknown)
 
 These are populated at upsert time by the caller and enable efficient
 pre-filtering during KNN without re-querying the OMOP CDM.
@@ -274,6 +275,7 @@ def upsert_embedding_rows(
             "is_standard": stmt.excluded.is_standard,
             "is_valid": stmt.excluded.is_valid,
             "is_classification": stmt.excluded.is_classification,
+            "concept_class_id": stmt.excluded.concept_class_id,
             EMBEDDING_COLUMN_NAME: getattr(stmt.excluded, EMBEDDING_COLUMN_NAME),
         },
     )
@@ -287,6 +289,7 @@ def upsert_embedding_rows(
                 "is_standard": rec.is_standard,
                 "is_valid": rec.is_valid,
                 "is_classification": rec.is_classification,
+                "concept_class_id": rec.concept_class_id,
                 EMBEDDING_COLUMN_NAME: emb,
             }
             for rec, emb in zip(records, embeddings)
@@ -537,7 +540,7 @@ def query_concept_filter_metadata(
     satisfying concept_filter.
 
     Columns: ``concept_id``, ``domain_id``, ``vocabulary_id``, ``is_standard``,
-    ``is_valid``, ``is_classification``. Row-to-domain-object conversion is the caller's job.
+    ``is_valid``, ``is_classification``, ``concept_class_id``. Row-to-domain-object conversion is the caller's job.
     """
     stmt = select(
         embedding_table.concept_id,
@@ -546,6 +549,7 @@ def query_concept_filter_metadata(
         embedding_table.is_standard,
         embedding_table.is_valid,
         embedding_table.is_classification,
+        embedding_table.concept_class_id,
     )
     stmt = apply_concept_filter(stmt, embedding_table, concept_filter)
     return session.execute(stmt).all()

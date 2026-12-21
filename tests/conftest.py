@@ -158,6 +158,7 @@ CONCEPT_RECORDS: tuple[ConceptEmbeddingRecord, ...] = (
         vocabulary_id="SNOMED",
         is_standard=True,
         is_valid=True,
+        concept_class_id="Clinical Finding",
     ),
     ConceptEmbeddingRecord(
         concept_id=DIABETES_ID,
@@ -166,6 +167,7 @@ CONCEPT_RECORDS: tuple[ConceptEmbeddingRecord, ...] = (
         is_standard=False,
         is_valid=True,
         is_classification=True,
+        concept_class_id="Disorder",
     ),
     ConceptEmbeddingRecord(
         concept_id=ASPIRIN_ID,
@@ -173,6 +175,7 @@ CONCEPT_RECORDS: tuple[ConceptEmbeddingRecord, ...] = (
         vocabulary_id="RxNorm",
         is_standard=True,
         is_valid=True,
+        concept_class_id="Ingredient",
     ),
     ConceptEmbeddingRecord(
         concept_id=NON_STANDARD_ID,
@@ -180,6 +183,7 @@ CONCEPT_RECORDS: tuple[ConceptEmbeddingRecord, ...] = (
         vocabulary_id="RxNorm",
         is_standard=False,
         is_valid=True,
+        concept_class_id="Clinical Drug",
     ),
 )
 
@@ -446,16 +450,22 @@ def make_pre_cosine_table(
     metric: MetricType | None = None,
     *,
     classification_column: bool = False,
+    concept_class_column: bool = False,
 ) -> None:
     """Replace the storage table with one created before models carried a metric.
 
     The table declares no metric unless *metric* is given. It lacks the
-    ``is_classification`` column unless *classification_column* is set.
+    ``is_classification`` column unless *classification_column* is set and the
+    ``concept_class_id`` column unless *concept_class_column* is set.
     """
     table = record.storage_identifier
     declared = f" distance_metric={metric.value}" if metric else ""
     extra_ddl = "is_classification BOOLEAN METADATA DEFAULT 0, " if classification_column else ""
     extra_column, extra_value = (", is_classification", ", 0") if classification_column else ("", "")
+    if concept_class_column:
+        extra_ddl += "concept_class_id TEXT METADATA, "
+        extra_column += ", concept_class_id"
+        extra_value += ", ''"
     with backend.emb_engine.begin() as conn:
         conn.execute(sa.text(ddl_drop_vec0(table)))
         conn.execute(
@@ -507,10 +517,11 @@ def cdm_extras() -> Iterator[dict[str, Callable[[], AbstractContextManager[Any]]
             sa.insert(Concept),
             [
                 concept_row(
-                    concept_id,
-                    standard_concept="C" if concept_id == CLASSIFICATION_ID else "S",
+                    record.concept_id,
+                    concept_class_id=record.concept_class_id,
+                    standard_concept="C" if record.concept_id == CLASSIFICATION_ID else "S",
                 )
-                for concept_id in (HYPERTENSION_ID, DIABETES_ID, ASPIRIN_ID, NON_STANDARD_ID)
+                for record in CONCEPT_RECORDS
             ],
         )
     sessions = cdm_sessionmaker(cdm, primary=engine, vocab=engine)

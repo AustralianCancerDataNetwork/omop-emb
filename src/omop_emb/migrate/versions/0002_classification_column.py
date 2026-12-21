@@ -6,16 +6,13 @@ import logging
 from itertools import batched
 
 import sqlalchemy as sa
-from oa_configurator import database_config_name_of, physical_schema_of
 from oa_configurator.migrations import add_column_if_missing, revision_extra
 from omop_alchemy.cdm.model.vocabulary import Concept
-from sqlalchemy import Connection, text
-from sqlalchemy.orm import Session
+from sqlalchemy import Connection
 
-from omop_emb.backends.sqlitevec.sqlitevec_sql import table_exists
 from omop_emb.config import MetricType
 from omop_emb.migrate import CDM_SESSIONS_EXTRA
-from omop_emb.model_registry.model_registry_orm import ModelRegistry
+from omop_emb.migrate.store_tables import Vec0Column, has_vec0_column, recreate_vec0, stored_tables
 from omop_emb.utils.cdm import CDMSessionFactory
 
 revision = "0002"
@@ -24,6 +21,15 @@ down_revision = "0001"
 logger = logging.getLogger(__name__)
 
 COLUMN = "is_classification"
+VEC0_COLUMNS = (
+    Vec0Column("concept_id", "INTEGER PRIMARY KEY"),
+    Vec0Column("domain_id", "TEXT METADATA"),
+    Vec0Column("vocabulary_id", "TEXT METADATA"),
+    Vec0Column("is_standard", "BOOLEAN METADATA"),
+    Vec0Column("is_valid", "BOOLEAN METADATA DEFAULT 1"),
+)
+VEC0_ADDED = Vec0Column(COLUMN, "BOOLEAN METADATA DEFAULT 0", "0")
+STORED_COLUMN = sa.Column(COLUMN, sa.Boolean)
 
 
 def upgrade() -> None:
@@ -35,81 +41,19 @@ def upgrade() -> None:
         _backfill(connection, cdm_sessions)
 
 
-def _stored_tables(connection: Connection) -> list[tuple[ModelRegistry, sa.TableClause]]:
-    """Registered models of the store, each with its embedding table when that exists."""
-    store = database_config_name_of(connection)
-    schema = physical_schema_of(connection)
-    found = []
-    with Session(connection) as session:
-        rows = session.scalars(
-            sa.select(ModelRegistry).where(ModelRegistry.database_config_name == store)
-        )
-        for row in rows:
-            name = row.storage_identifier
-            if connection.dialect.name == "sqlite":
-                exists = table_exists(connection, name)
-            else:
-                exists = sa.inspect(connection).has_table(name, schema=schema)
-            if exists:
-                table = sa.table(
-                    name, sa.column("concept_id", sa.Integer), sa.column(COLUMN, sa.Boolean), schema=schema
-                )
-                found.append((row, table))
-    return found
-
-
-def _has_column(connection: Connection, table: str) -> bool:
-    """Whether the sqlite-vec table already has the ``is_classification`` column."""
-    rows = connection.exec_driver_sql(f'PRAGMA table_info("{table}")')
-    return COLUMN in {row[1] for row in rows}
-
-
-def _recreate_vec0(connection: Connection, table: str, dimensions: int, metric: MetricType) -> int:
-    """Recreate a sqlite-vec table with the ``is_classification`` column, false for every row.
-
-    Returns the row count. A vec0 table cannot be altered or renamed, so the rows go through a
-    staging table. The transaction is opened explicitly because the sqlite driver does not open
-    one for DDL.
-    """
-    staging = f"{table}__rebuild"
-    old = "concept_id, domain_id, vocabulary_id, is_standard, is_valid"
-    new = f"{old}, {COLUMN}, embedding"
-
-    def create(name: str) -> str:
-        return (
-            f'CREATE VIRTUAL TABLE "{name}" USING vec0('
-            "concept_id INTEGER PRIMARY KEY, domain_id TEXT METADATA, vocabulary_id TEXT METADATA, "
-            "is_standard BOOLEAN METADATA, is_valid BOOLEAN METADATA DEFAULT 1, "
-            f"{COLUMN} BOOLEAN METADATA DEFAULT 0, "
-            f"embedding FLOAT[{dimensions}] distance_metric={metric.value})"
-        )
-
-    if not getattr(connection.connection.dbapi_connection, "in_transaction", False):
-        connection.exec_driver_sql("BEGIN IMMEDIATE")
-    connection.execute(text(f'DROP TABLE IF EXISTS "{staging}"'))
-    connection.execute(text(create(staging)))
-    connection.execute(
-        text(f'INSERT INTO "{staging}"({new}) SELECT {old}, 0, embedding FROM "{table}"')
-    )
-    connection.execute(text(f'DROP TABLE "{table}"'))
-    connection.execute(text(create(table)))
-    connection.execute(text(f'INSERT INTO "{table}"({new}) SELECT {new} FROM "{staging}"'))
-    count = connection.execute(text(f'SELECT count(*) FROM "{table}"')).scalar_one()
-    connection.execute(text(f'DROP TABLE "{staging}"'))
-    return int(count)
-
-
 def _add_column(connection: Connection) -> None:
     """Give each embedding table an ``is_classification`` column, false for every row.
 
     A sqlite-vec table is recreated from its stored vectors, because a vec0 table cannot be altered.
     DuckDB cannot add a column with a constraint, so there the column is nullable.
     """
-    for row, table in _stored_tables(connection):
+    for row, table in stored_tables(connection, STORED_COLUMN):
         if connection.dialect.name == "sqlite":
-            if not _has_column(connection, table.name):
+            if not has_vec0_column(connection, table.name, COLUMN):
                 metric = row.metric_type or MetricType.COSINE
-                count = _recreate_vec0(connection, table.name, row.dimensions, metric)
+                count = recreate_vec0(
+                    connection, table.name, row.dimensions, metric, VEC0_COLUMNS, VEC0_ADDED
+                )
                 logger.info(f"Added {COLUMN} to '{table.name}' ({count} rows).")
         else:
             add_column_if_missing(
@@ -124,7 +68,9 @@ def _add_column(connection: Connection) -> None:
             )
 
 
-def _backfill(connection: Connection, cdm_sessions: CDMSessionFactory, batch_size: int = 5_000) -> None:
+def _backfill(
+    connection: Connection, cdm_sessions: CDMSessionFactory, batch_size: int = 5_000
+) -> None:
     """Mark the stored concepts that the CDM records as classification concepts.
 
     Parameters
@@ -137,7 +83,7 @@ def _backfill(connection: Connection, cdm_sessions: CDMSessionFactory, batch_siz
         Stored concept ids looked up in the CDM per query.
     """
     with cdm_sessions() as cdm:
-        for _, table in _stored_tables(connection):
+        for _, table in stored_tables(connection, STORED_COLUMN):
             stored = connection.execute(sa.select(table.c.concept_id)).scalars().all()
             marked = 0
             for ids in batched(stored, batch_size):

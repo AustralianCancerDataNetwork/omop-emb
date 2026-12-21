@@ -479,6 +479,7 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
                 columns.is_standard,
                 columns.is_valid,
                 columns.is_classification,
+                columns.concept_class_id,
             ),
             batch_size,
         )
@@ -492,6 +493,7 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
                     is_standard=bool(row["is_standard"]),
                     is_valid=bool(row["is_valid"]),
                     is_classification=bool(row["is_classification"]),
+                    concept_class_id=str(row["concept_class_id"]),
                 )
 
     @abstractmethod

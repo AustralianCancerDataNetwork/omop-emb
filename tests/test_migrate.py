@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 import sqlalchemy as sa
 from oa_configurator import ResolvedVectorStore, physical_schema_of, qualified
@@ -28,7 +29,7 @@ from omop_emb.model_registry.model_registry_orm import (
     ModelRegistry,
     resolve_registry_physical_schema,
 )
-from omop_emb.utils.errors import StoreVersionError
+from omop_emb.utils.errors import StoredConceptsNotInCDMError, StoreVersionError
 
 from .conftest import (
     CLASSIFICATION_ID,
@@ -255,7 +256,7 @@ def test_upgrade_adds_the_classification_column_and_fills_it_from_the_cdm(
     engine.dispose()
 
     with open_vector_store_writer(resolved_store) as backend:
-        assert current_revision(migrate.SPEC, backend.emb_engine) == "0002"
+        assert current_revision(migrate.SPEC, backend.emb_engine) == head_revision(migrate.SPEC)
         assert backend.get_embedding_count(model_name=MODEL_NAME) == len(CONCEPT_RECORDS)
         assert _classification_flags(backend) == {
             record.concept_id: record.concept_id == CLASSIFICATION_ID for record in CONCEPT_RECORDS
@@ -314,3 +315,108 @@ def test_upgrade_adds_and_fills_the_classification_column_on_duckdb(
     duckdbvss_backend, cdm_extras
 ) -> None:
     _upgrade_adds_and_fills_classification(duckdbvss_backend, cdm_extras)
+
+
+def _concept_classes(backend) -> dict[int, str]:
+    stored = backend.get_concept_filter_metadata(
+        model_name=MODEL_NAME, concept_ids=[record.concept_id for record in CONCEPT_RECORDS]
+    )
+    return {concept_id: record.concept_class_id for concept_id, record in stored.items()}
+
+
+def _expected_concept_classes() -> dict[int, str]:
+    return {record.concept_id: record.concept_class_id for record in CONCEPT_RECORDS}
+
+
+def test_upgrade_adds_the_concept_class_column_and_fills_it_from_the_cdm(
+    resolved_store, cdm_extras
+) -> None:
+    with open_vector_store_writer(resolved_store) as backend:
+        record = register_flat(backend)
+        backend.upsert_embeddings(
+            model_name=MODEL_NAME, records=CONCEPT_RECORDS, embeddings=CONCEPT_EMBEDDINGS
+        )
+        make_pre_cosine_table(
+            backend,
+            record,
+            CONCEPT_EMBEDDINGS,
+            metric=MetricType.COSINE,
+            classification_column=True,
+        )
+        stamp(migrate.SPEC, backend.emb_engine, "0002")
+        table = record.storage_identifier
+        assert "concept_class_id" not in stored_columns(backend.emb_engine, table)
+
+    engine = _migration_engine(resolved_store)
+    upgrade(migrate.SPEC, engine, extras=cdm_extras)
+    engine.dispose()
+
+    with open_vector_store_writer(resolved_store) as backend:
+        assert current_revision(migrate.SPEC, backend.emb_engine) == "0003"
+        assert backend.get_embedding_count(model_name=MODEL_NAME) == len(CONCEPT_RECORDS)
+        assert _concept_classes(backend) == _expected_concept_classes()
+        assert declared_metric(backend.emb_engine, table) == MetricType.COSINE
+        vectors = backend.get_embeddings_by_concept_ids(
+            model_name=MODEL_NAME, concept_ids=[record.concept_id for record in CONCEPT_RECORDS]
+        )
+        for record, expected in zip(CONCEPT_RECORDS, CONCEPT_EMBEDDINGS):
+            assert vectors[record.concept_id] == pytest.approx(expected, abs=1e-6)
+
+
+def test_upgrade_fails_without_writing_when_the_cdm_lacks_a_stored_concept(
+    resolved_store, cdm_extras
+) -> None:
+    with open_vector_store_writer(resolved_store) as backend:
+        record = register_flat(backend)
+        make_pre_cosine_table(
+            backend,
+            record,
+            np.vstack([CONCEPT_EMBEDDINGS, CONCEPT_EMBEDDINGS[:1]]),
+            metric=MetricType.COSINE,
+            classification_column=True,
+        )
+        stamp(migrate.SPEC, backend.emb_engine, "0002")
+        table = record.storage_identifier
+
+    engine = _migration_engine(resolved_store)
+    with pytest.raises(StoredConceptsNotInCDMError, match=str(len(CONCEPT_RECORDS) + 1)):
+        upgrade(migrate.SPEC, engine, extras=cdm_extras)
+    assert current_revision(migrate.SPEC, engine) == "0002"
+    assert "concept_class_id" not in stored_columns(engine, table)
+    engine.dispose()
+
+
+def _upgrade_adds_and_fills_concept_class(backend, cdm_extras) -> None:
+    record = register_flat(backend)
+    backend.upsert_embeddings(
+        model_name=MODEL_NAME, records=CONCEPT_RECORDS, embeddings=CONCEPT_EMBEDDINGS
+    )
+    table = qualified(
+        backend.emb_engine,
+        record.storage_identifier,
+        physical_schema=physical_schema_of(backend.emb_engine),
+    )
+    with backend.emb_engine.begin() as connection:
+        connection.exec_driver_sql(f"ALTER TABLE {table} DROP COLUMN concept_class_id")
+    stamp(migrate.SPEC, backend.emb_engine, "0002")
+    backend._table_cache.clear()
+
+    upgrade(migrate.SPEC, backend.emb_engine, extras=cdm_extras)
+
+    assert _concept_classes(backend) == _expected_concept_classes()
+
+
+@pytest.mark.pgvector
+@pytest.mark.integration
+def test_upgrade_adds_and_fills_the_concept_class_column_on_postgres(
+    pg_backend, cdm_extras
+) -> None:
+    _upgrade_adds_and_fills_concept_class(pg_backend, cdm_extras)
+
+
+@pytest.mark.duckdbvss
+@pytest.mark.db_dialect
+def test_upgrade_adds_and_fills_the_concept_class_column_on_duckdb(
+    duckdbvss_backend, cdm_extras
+) -> None:
+    _upgrade_adds_and_fills_concept_class(duckdbvss_backend, cdm_extras)

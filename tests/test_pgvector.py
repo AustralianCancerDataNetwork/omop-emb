@@ -171,7 +171,9 @@ class TestPGVectorHNSWBackend:
         pg_backend.upsert_embeddings(
             model_name=MODEL_NAME,
             records=[
-                ConceptEmbeddingRecord(int(cid), "Condition", "SNOMED", True, True)
+                ConceptEmbeddingRecord(
+                    int(cid), "Condition", "SNOMED", True, True, concept_class_id="Clinical Finding"
+                )
                 for cid in shuffled_ids
             ],
             embeddings=np.repeat(QUERY_EMBEDDING, len(shuffled_ids), axis=0),
@@ -235,7 +237,14 @@ class TestPGVectorHNSWBackend:
         pg_backend.upsert_embeddings(
             model_name=MODEL_NAME,
             records=[
-                ConceptEmbeddingRecord(i, "Drug" if i <= 240 else "Condition", "SNOMED", True, True)
+                ConceptEmbeddingRecord(
+                    i,
+                    "Drug" if i <= 240 else "Condition",
+                    "SNOMED",
+                    True,
+                    True,
+                    concept_class_id="Clinical Finding",
+                )
                 for i in range(1, 257)
             ],
             embeddings=vectors,
@@ -368,7 +377,12 @@ class TestPGVectorHNSWBackend:
         ids = list(range(1, 3001))
         populate(
             pg_backend,
-            [ConceptEmbeddingRecord(i, "Condition", "SNOMED", True, True) for i in ids],
+            [
+                ConceptEmbeddingRecord(
+                    i, "Condition", "SNOMED", True, True, concept_class_id="Clinical Finding"
+                )
+                for i in ids
+            ],
             np.random.default_rng(0).normal(size=(len(ids), EMBEDDING_DIM)).astype(np.float32),
         )
         pg_backend.delete_embeddings(model_name=MODEL_NAME, concept_ids=ids[:2700])
@@ -693,13 +707,17 @@ def test_single_upsert_call_exceeds_the_bind_parameter_limit(pg_backend: PGVecto
 
     n = 12_000
     register_flat(pg_backend)
-    records = [ConceptEmbeddingRecord(i, "Drug", "RxNorm", True, True) for i in range(n)]
+    records = [ConceptEmbeddingRecord(
+        i, "Drug", "RxNorm", True, True, concept_class_id="Clinical Finding"
+    ) for i in range(n)]
     pg_backend.upsert_embeddings(
         model_name=MODEL_NAME,
         records=records,
         embeddings=np.ones((n, EMBEDDING_DIM), dtype=np.float32),
     )
-    updated = [ConceptEmbeddingRecord(i, "Condition", "SNOMED", False, True) for i in range(n)]
+    updated = [ConceptEmbeddingRecord(
+        i, "Condition", "SNOMED", False, True, concept_class_id="Clinical Finding"
+    ) for i in range(n)]
     pg_backend.upsert_embeddings(
         model_name=MODEL_NAME,
         records=updated,
@@ -973,6 +991,7 @@ class TestPGVectorPartialIndexes:
                 vocabulary_id="V",
                 is_standard=True,
                 is_valid=domain != cls.ALL_INVALID,
+                concept_class_id="Clinical Finding",
             )
             for index, domain in enumerate(
                 (d for d, rows in cls.DOMAIN_ROWS.items() for _ in range(rows)), start=1
@@ -1121,6 +1140,7 @@ class TestPGVectorPartialIndexes:
                     vocabulary_id="V",
                     is_standard=True,
                     is_valid=True,
+                    concept_class_id="Clinical Finding",
                 )
             ],
             embeddings=np.ones((1, EMBEDDING_DIM), dtype=np.float32),
@@ -1209,6 +1229,7 @@ class TestPGVectorPartialIndexRouting:
                 vocabulary_id="V",
                 is_standard=True,
                 is_valid=index % 10 != 0,
+                concept_class_id="Clinical Finding",
             )
             for index, domain in enumerate(
                 (d for d, rows in self.DOMAIN_ROWS.items() for _ in range(rows)), start=1

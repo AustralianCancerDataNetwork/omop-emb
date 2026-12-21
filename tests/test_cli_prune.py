@@ -48,9 +48,15 @@ def pruning_setup(tmp_path, monkeypatch):
         writer.upsert_embeddings(
             model_name=MODEL,
             records=[
-                ConceptEmbeddingRecord(1, "Condition", "SNOMED", True, True),
-                ConceptEmbeddingRecord(2, "Condition", "SNOMED", False, False),
-                ConceptEmbeddingRecord(3, "Condition", "SNOMED", True, True),
+                ConceptEmbeddingRecord(
+                    1, "Condition", "SNOMED", True, True, concept_class_id="Clinical Finding"
+                ),
+                ConceptEmbeddingRecord(
+                    2, "Condition", "SNOMED", False, False, concept_class_id="Clinical Finding"
+                ),
+                ConceptEmbeddingRecord(
+                    3, "Condition", "SNOMED", True, True, concept_class_id="Clinical Finding"
+                ),
             ],
             embeddings=np.eye(3, EMBEDDING_DIM, dtype=np.float32),
         )
@@ -282,7 +288,9 @@ def indexed_population(tmp_path, monkeypatch, request):
         backend.upsert_embeddings(
             model_name=MODEL,
             records=[
-                ConceptEmbeddingRecord(i, "Condition", "SNOMED", True, True)
+                ConceptEmbeddingRecord(
+                    i, "Condition", "SNOMED", True, True, concept_class_id="Clinical Finding"
+                )
                 for i in range(1, initial + 1)
             ],
             embeddings=vectors[:initial],

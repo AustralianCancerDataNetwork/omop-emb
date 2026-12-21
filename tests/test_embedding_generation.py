@@ -10,7 +10,9 @@ role-prefix application) is ``omop_llm``'s own tested responsibility:
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock, patch
 
@@ -260,11 +262,30 @@ class TestEmbeddingWriterInterfaceEmbedTexts:
         )
 
 
+def test_a_changed_concept_class_makes_a_stored_record_stale():
+    record = ConceptEmbeddingRecord(
+        1, "Condition", "SNOMED", True, True, concept_class_id="Clinical Finding"
+    )
+    values = {
+        "domain_id": "Condition",
+        "vocabulary_id": "SNOMED",
+        "is_standard": True,
+        "is_valid": True,
+        "is_classification": False,
+        "concept_class_id": "Clinical Finding",
+    }
+    assert record.matches_cdm_row(SimpleNamespace(**values))
+    assert not record.matches_cdm_row(SimpleNamespace(**{**values, "concept_class_id": "Disorder"}))
+    assert not replace(record, concept_class_id="").matches_cdm_row(SimpleNamespace(**values))
+
+
 @pytest.mark.parametrize("write", [False, True])
 def test_concept_embedding_preparation_preserves_metadata_and_single_batch_writes(write):
     storage = _mock_storage_backend()
     model = _mock_model_backend(vectors=[[0.25, 0.75]], dim=2)
-    record = ConceptEmbeddingRecord(42, "Condition", "SNOMED", True, False)
+    record = ConceptEmbeddingRecord(
+        42, "Condition", "SNOMED", True, False, concept_class_id="Clinical Finding"
+    )
     with patch("omop_emb.interface.build_model_backend_from_resolved", return_value=model):
         writer = EmbeddingWriterInterface(
             backend=storage, metric_type=MetricType.COSINE, resolved_model=_make_resolved_model()
@@ -316,8 +337,12 @@ def test_population_batches_include_missing_and_metadata_changed_concepts():
     storage = _mock_storage_backend()
     storage.get_concept_filter_metadata.side_effect = (
         {
-            1: ConceptEmbeddingRecord(1, "Condition", "SNOMED", True, True),
-            2: ConceptEmbeddingRecord(2, "Measurement", "SNOMED", True, True),
+            1: ConceptEmbeddingRecord(
+                1, "Condition", "SNOMED", True, True, concept_class_id="Clinical Finding"
+            ),
+            2: ConceptEmbeddingRecord(
+                2, "Measurement", "SNOMED", True, True, concept_class_id="Clinical Finding"
+            ),
         },
         {},
     )

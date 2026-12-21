@@ -43,7 +43,12 @@ _COSINE_EXPECTED = {1: 1.0, 2: 0.5, 3: 0.0}
 
 _COSINE_RECORDS = [
     ConceptEmbeddingRecord(
-        concept_id=i, domain_id="Test", vocabulary_id="Test", is_standard=True, is_valid=True
+        concept_id=i,
+        domain_id="Test",
+        vocabulary_id="Test",
+        is_standard=True,
+        is_valid=True,
+        concept_class_id="Clinical Finding",
     )
     for i in _COSINE_IDS
 ]
@@ -61,7 +66,12 @@ _L2_EXPECTED = {1: 1.0, 2: 0.5, 3: 1 / 3, 4: 0.2}
 
 _L2_RECORDS = [
     ConceptEmbeddingRecord(
-        concept_id=i, domain_id="Test", vocabulary_id="Test", is_standard=True, is_valid=True
+        concept_id=i,
+        domain_id="Test",
+        vocabulary_id="Test",
+        is_standard=True,
+        is_valid=True,
+        concept_class_id="Clinical Finding",
     )
     for i in _L2_IDS
 ]
@@ -349,6 +359,7 @@ def test_interface_distinct_collapses_identical_vectors_on_the_faiss_path(tmp_pa
             vocabulary_id="Test",
             is_standard=i == 3,
             is_valid=True,
+            concept_class_id="Clinical Finding",
         )
         for i in (1, 2, 3, 4)
     ]
@@ -379,7 +390,12 @@ def test_similar_concepts_distinct_keeps_the_query_name_once_through_its_twin(tm
     backend = make_svec_backend()
     records = [
         ConceptEmbeddingRecord(
-            concept_id=i, domain_id="Test", vocabulary_id="Test", is_standard=i == 3, is_valid=True
+            concept_id=i,
+            domain_id="Test",
+            vocabulary_id="Test",
+            is_standard=i == 3,
+            is_valid=True,
+            concept_class_id="Clinical Finding",
         )
         for i in (1, 2, 3, 4, 5)
     ]
@@ -492,6 +508,7 @@ class TestConceptFilterPrefiltering:
                 vocabulary_id="Test",
                 is_standard=True,
                 is_valid=True,
+                concept_class_id="Clinical Finding",
             )
             for i in range(1, 6)
         ]
@@ -532,6 +549,7 @@ class TestConceptFilterPrefiltering:
                 is_standard=i == 1,
                 is_valid=True,
                 is_classification=i == 2,
+                concept_class_id="Clinical Finding",
             )
             for i in _L2_IDS
         ]
@@ -636,6 +654,7 @@ class TestStalenessAfterUpsert:
                     vocabulary_id="Test",
                     is_standard=True,
                     is_valid=True,
+                    concept_class_id="Clinical Finding",
                 )
             ],
             embeddings=np.array([[5, 0]], dtype=np.float32),

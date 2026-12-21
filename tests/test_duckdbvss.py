@@ -178,7 +178,9 @@ class TestDuckDBVSSHNSWBackend:
         backend.upsert_embeddings(
             model_name=MODEL_NAME,
             records=[
-                ConceptEmbeddingRecord(int(cid), "Condition", "SNOMED", True, True)
+                ConceptEmbeddingRecord(
+                    int(cid), "Condition", "SNOMED", True, True, concept_class_id="Clinical Finding"
+                )
                 for cid in shuffled_ids
             ],
             embeddings=np.repeat(QUERY_EMBEDDING, len(shuffled_ids), axis=0),
@@ -264,6 +266,7 @@ class TestDuckDBVSSHNSWBackend:
                 vocabulary_id="RARE" if i % 50 == 0 else "COMMON",
                 is_standard=True,
                 is_valid=True,
+                concept_class_id="Clinical Finding",
             )
             for i in range(n)
         ]

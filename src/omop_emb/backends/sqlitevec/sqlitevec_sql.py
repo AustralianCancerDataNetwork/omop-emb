@@ -337,6 +337,7 @@ def dml_upsert_rows(
                 "is_standard": rec.is_standard,
                 "is_valid": rec.is_valid,
                 "is_classification": rec.is_classification,
+                "concept_class_id": rec.concept_class_id,
                 EMBEDDING_COLUMN_NAME: _embedding_to_blob(emb),
             }
             for rec, emb in zip(records, embeddings)
@@ -383,7 +384,7 @@ def _apply_knn_filter(stmt: Select, table: Table, concept_filter: ConceptFilter)
     """Apply a filter so that vec0 evaluates every constraint before its top-k cut.
 
     vec0 applies ``NOT IN`` after the cut, which returns short rows. Excluded
-    vocabularies and domains become one ``!=`` each. Excluded concept IDs
+    vocabularies, domains and concept classes become one ``!=`` each. Excluded concept IDs
     become a ``concept_id IN`` over the stored IDs that are not excluded,
     which needs no extra constraint when ``concept_ids`` is set, since the
     filter never lists a concept in both.
@@ -394,12 +395,15 @@ def _apply_knn_filter(stmt: Select, table: Table, concept_filter: ConceptFilter)
         excluded_concept_ids=None,
         excluded_domains=None,
         excluded_vocabularies=None,
+        excluded_concept_classes=None,
     )
     stmt = inclusions.apply(stmt, concept_columns(table.c))
     for vocabulary in concept_filter.excluded_vocabularies or ():
         stmt = stmt.where(table.c.vocabulary_id != vocabulary)
     for domain in concept_filter.excluded_domains or ():
         stmt = stmt.where(table.c.domain_id != domain)
+    for concept_class in concept_filter.excluded_concept_classes or ():
+        stmt = stmt.where(table.c.concept_class_id != concept_class)
     if concept_filter.excluded_concept_ids and concept_filter.concept_ids is None:
         stmt = stmt.where(
             table.c.concept_id.in_(
@@ -563,7 +567,7 @@ def query_metadata_by_ids(
     """Return filter metadata rows for the stored concepts among concept_ids.
 
     Columns: ``concept_id``, ``domain_id``, ``vocabulary_id``, ``is_standard``,
-    ``is_valid``, ``is_classification``. Row-to-domain-object conversion is the caller's job.
+    ``is_valid``, ``is_classification``, ``concept_class_id``. Row-to-domain-object conversion is the caller's job.
     """
     return [
         row
@@ -576,6 +580,7 @@ def query_metadata_by_ids(
                 table.c.is_standard,
                 table.c.is_valid,
                 table.c.is_classification,
+                table.c.concept_class_id,
             ).where(condition)
         )
     ]

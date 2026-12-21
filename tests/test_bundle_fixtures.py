@@ -24,7 +24,7 @@ def _stored_records(backend) -> dict[int, ConceptEmbeddingRecord]:
     )
 
 
-def _assert_holds_the_fixture_content(backend, classification_ids: list[int]) -> None:
+def _assert_holds_the_fixture_content(backend) -> None:
     vectors = backend.get_embeddings_by_concept_ids(
         model_name=data.MODEL_NAME, concept_ids=data.CONCEPT_IDS
     )
@@ -36,7 +36,8 @@ def _assert_holds_the_fixture_content(backend, classification_ids: list[int]) ->
         assert record.vocabulary_id == data.VOCABULARY_IDS[i]
         assert record.is_standard == data.IS_STANDARD[i]
         assert record.is_valid == data.IS_VALID[i]
-        assert record.is_classification == (concept_id in classification_ids)
+        assert record.is_classification == data.IS_CLASSIFICATION[i]
+        assert record.concept_class_id == data.CONCEPT_CLASS_IDS[i]
 
 
 @pytest.mark.unit
@@ -67,7 +68,7 @@ class TestCommittedBundles:
         assert record is not None
         assert record.dimensions == data.DIMENSIONS
         assert record.provider_type == data.PROVIDER_TYPE
-        _assert_holds_the_fixture_content(backend, fixture.classification_ids)
+        _assert_holds_the_fixture_content(backend)
 
     @fixtures
     def test_reexport_is_current_and_imports_again(self, fixture, tmp_path):
@@ -81,10 +82,10 @@ class TestCommittedBundles:
 
         target = make_svec_backend()
         embedding_bundle.import_bundle(backend=target, h5_path=exported)
-        _assert_holds_the_fixture_content(target, fixture.classification_ids)
+        _assert_holds_the_fixture_content(target)
 
     def test_current_export_matches_the_current_fixture(self, tmp_path):
-        fixture = next(f for f in data.FIXTURES if f.version == 3 and f.index == "flat")
+        fixture = next(f for f in data.FIXTURES if f.version == 4 and f.index == "flat")
         backend = make_svec_backend()
         records = [
             ConceptEmbeddingRecord(
@@ -94,6 +95,7 @@ class TestCommittedBundles:
                 is_standard=data.IS_STANDARD[i],
                 is_valid=data.IS_VALID[i],
                 is_classification=data.IS_CLASSIFICATION[i],
+                concept_class_id=data.CONCEPT_CLASS_IDS[i],
             )
             for i in range(len(data.CONCEPT_IDS))
         ]

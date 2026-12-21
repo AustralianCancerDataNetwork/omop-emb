@@ -53,5 +53,6 @@ def concept_columns(columns: ColumnCollection[str, Column[Any]]) -> ConceptColum
         vocabulary_id=columns.vocabulary_id,
         is_standard=columns.is_standard,
         is_classification=columns.is_classification,
+        concept_class_id=columns.concept_class_id,
         is_valid=columns.is_valid,
     )

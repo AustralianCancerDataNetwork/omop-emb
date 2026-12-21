@@ -196,8 +196,12 @@ def test_population_plan_distinguishes_missing_and_stale_ids() -> None:
 
     store = FakeStoreReader(
         [
-            ConceptEmbeddingRecord(1, "Condition", "SNOMED", True, True),
-            ConceptEmbeddingRecord(3, "Condition", "SNOMED", True, True),
+            ConceptEmbeddingRecord(
+                1, "Condition", "SNOMED", True, True, concept_class_id="Clinical Finding"
+            ),
+            ConceptEmbeddingRecord(
+                3, "Condition", "SNOMED", True, True, concept_class_id="Clinical Finding"
+            ),
         ]
     )
 
@@ -303,9 +307,15 @@ def test_filtered_population_reports_out_of_scope_rows_apart_from_stale_rows() -
 
     store = FakeStoreReader(
         [
-            ConceptEmbeddingRecord(1, "Condition", "SNOMED", True, True),
-            ConceptEmbeddingRecord(2, "Drug", "RxNorm", True, True),
-            ConceptEmbeddingRecord(3, "Condition", "SNOMED", True, True),
+            ConceptEmbeddingRecord(
+                1, "Condition", "SNOMED", True, True, concept_class_id="Clinical Finding"
+            ),
+            ConceptEmbeddingRecord(
+                2, "Drug", "RxNorm", True, True, concept_class_id="Clinical Finding"
+            ),
+            ConceptEmbeddingRecord(
+                3, "Condition", "SNOMED", True, True, concept_class_id="Clinical Finding"
+            ),
         ]
     )
 
@@ -336,9 +346,15 @@ def test_concept_deprecated_after_embedding_is_out_of_scope_not_stale() -> None:
 
     store = FakeStoreReader(
         [
-            ConceptEmbeddingRecord(1, "Condition", "SNOMED", True, True),
-            ConceptEmbeddingRecord(2, "Condition", "SNOMED", True, True),
-            ConceptEmbeddingRecord(3, "Condition", "SNOMED", True, True),
+            ConceptEmbeddingRecord(
+                1, "Condition", "SNOMED", True, True, concept_class_id="Clinical Finding"
+            ),
+            ConceptEmbeddingRecord(
+                2, "Condition", "SNOMED", True, True, concept_class_id="Clinical Finding"
+            ),
+            ConceptEmbeddingRecord(
+                3, "Condition", "SNOMED", True, True, concept_class_id="Clinical Finding"
+            ),
         ]
     )
 
@@ -362,8 +378,12 @@ def test_population_scope_defaults_to_valid_concepts_only() -> None:
 
     store = FakeStoreReader(
         [
-            ConceptEmbeddingRecord(1, "Condition", "SNOMED", True, True),
-            ConceptEmbeddingRecord(2, "Condition", "SNOMED", False, False),
+            ConceptEmbeddingRecord(
+                1, "Condition", "SNOMED", True, True, concept_class_id="Clinical Finding"
+            ),
+            ConceptEmbeddingRecord(
+                2, "Condition", "SNOMED", False, False, concept_class_id="Clinical Finding"
+            ),
         ]
     )
 
@@ -392,7 +412,9 @@ def test_metadata_change_is_pending() -> None:
 
     store = FakeStoreReader(
         [
-            ConceptEmbeddingRecord(1, "Measurement", "SNOMED", True, True),
+            ConceptEmbeddingRecord(
+                1, "Measurement", "SNOMED", True, True, concept_class_id="Clinical Finding"
+            ),
         ]
     )
 

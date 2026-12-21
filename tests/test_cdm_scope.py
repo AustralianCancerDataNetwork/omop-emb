@@ -315,6 +315,7 @@ class TestOptInAndSnapshot:
                     vocabulary_id="SNOMED",
                     is_standard=True,
                     is_valid=True,
+                    concept_class_id="Clinical Finding",
                 )
             ],
             embeddings=np.array([[1.0, 0.0]], dtype=np.float32),

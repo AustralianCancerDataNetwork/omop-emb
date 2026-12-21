@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from oa_configurator.migrations import SchemaRevisionError
 
 
@@ -55,6 +57,28 @@ class StoreVersionError(EmbeddingBackendError, SchemaRevisionError):
 
     def __init__(self, message: str, *, current: str | None, expected: str):
         SchemaRevisionError.__init__(self, message, current=current, expected=expected)
+
+
+class StoredConceptsNotInCDMError(EmbeddingBackendError):
+    """An embedding table holds concept ids that the CDM does not.
+
+    Parameters
+    ----------
+    table : str
+        Embedding table holding the concepts.
+    concept_ids : Sequence[int]
+        Stored concept ids missing from the CDM, at least the first batch of them.
+    """
+
+    def __init__(self, table: str, concept_ids: Sequence[int]) -> None:
+        shown = ", ".join(str(concept_id) for concept_id in concept_ids[:10])
+        super().__init__(
+            f"Embedding table '{table}' holds concepts that the CDM does not: {shown}"
+            f"{' ...' if len(concept_ids) > 10 else ''}. Nothing was changed. Point the "
+            "migration at the CDM these embeddings were generated from, or remove those embeddings."
+        )
+        self.table = table
+        self.concept_ids = list(concept_ids)
 
 
 class ModelRegistrationConflictError(Exception):

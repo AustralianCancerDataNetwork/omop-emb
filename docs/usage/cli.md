@@ -332,7 +332,7 @@ omop-emb maintenance prune-embeddings --model <NAME> [OPTIONS]
 
 Stream all embeddings for one model from the primary backend into a single, self-describing HDF5 bundle (raw vectors, never normalized, plus concept metadata). This is the lossless source of truth for backup/restore and for migrating raw embeddings to another backend (see `import`). Peak memory stays close to one batch's worth regardless of table size.
 
-Stored vectors carry no metric. A model locked to one (HNSW, or sqlite-vec) carries it inside its `index_config`, and a backend that does not lock FLAT models (pgvector) drops it on import. Bundles are written as schema version 3, which stores the `is_classification` flag. Version 1 bundles, which also stored a `metric_type`, and version 2 bundles, which have no flag, still import. A version 1 or 2 bundle imports every concept as not a classification concept. Export opens the store read-only. The output filename is derived from the model's storage identifier, not a literal path you choose.
+Stored vectors carry no metric. A model locked to one (HNSW, or sqlite-vec) carries it inside its `index_config`, and a backend that does not lock FLAT models (pgvector) drops it on import. Bundles are written as schema version 4, which stores the `is_classification` flag and the concept class of each concept, and only version 4 imports. To move an older bundle, import it with the omop-emb release that wrote it, run `omop-emb migrate upgrade` on that store with the CDM reachable, and export the model again. Export opens the store read-only. The output filename is derived from the model's storage identifier, not a literal path you choose.
 
 ```bash
 omop-emb maintenance export --model <NAME> --output-dir <DIR> [OPTIONS]
@@ -498,7 +498,11 @@ Brings a store created before revisions were recorded to the baseline schema.
 
 ##### `0002` Classification column
 
-Adds the `is_classification` column to every embedding table and marks the stored concepts that the CDM records as classification concepts. It reads the CDM named by `cdm_db` in the omop-emb configuration, which is the only revision that needs it. If the CDM cannot be opened, the upgrade stops before changing the store and the earlier revisions stay applied, so it can be run again once the CDM is reachable. sqlite-vec tables are recreated from their stored vectors, and on DuckDB the new column allows nulls, which count as false.
+Adds the `is_classification` column to every embedding table and marks the stored concepts that the CDM records as classification concepts. It reads the CDM named by `cdm_db` in the omop-emb configuration. If the CDM cannot be opened, the upgrade stops before changing the store and the earlier revisions stay applied, so it can be run again once the CDM is reachable. sqlite-vec tables are recreated from their stored vectors, and on DuckDB the new column allows nulls, which count as false.
+
+##### `0003` Concept class column
+
+Adds the `concept_class_id` column to every embedding table and fills it from the CDM, so that the concept class fields of a `ConceptFilter` work in every search. It reads the CDM named by `cdm_db` like `0002` and stops before changing the store when the CDM cannot be opened. It fails before changing the store when a stored concept is missing from the CDM, so point it at the CDM the embeddings were generated from. sqlite-vec tables are recreated from their stored vectors.
 
 ---
 

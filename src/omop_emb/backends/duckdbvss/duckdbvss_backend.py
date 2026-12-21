@@ -409,6 +409,7 @@ class DuckDBVSSEmbeddingBackend(EmbeddingBackend[type[DuckDBVSSEmbeddingTable]])
                 is_standard=bool(row[3]),
                 is_valid=bool(row[4]),
                 is_classification=bool(row[5]),
+                concept_class_id=str(row[6]),
             )
             for row in rows
         }

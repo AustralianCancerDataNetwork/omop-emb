@@ -181,7 +181,11 @@ class TestSQLiteVecMetricTable:
     ):
         record = register_flat(svec_backend)
         make_pre_cosine_table(
-            svec_backend, record, CONCEPT_EMBEDDINGS, classification_column=True
+            svec_backend,
+            record,
+            CONCEPT_EMBEDDINGS,
+            classification_column=True,
+            concept_class_column=True,
         )
         concept_ids = [r.concept_id for r in CONCEPT_RECORDS]
 
@@ -230,7 +234,11 @@ class TestSQLiteVecMetricTable:
         """A failure at any statement rolls everything back: original rows, no staging table."""
         record = register_flat(svec_backend)
         make_pre_cosine_table(
-            svec_backend, record, CONCEPT_EMBEDDINGS, classification_column=True
+            svec_backend,
+            record,
+            CONCEPT_EMBEDDINGS,
+            classification_column=True,
+            concept_class_column=True,
         )
         table = record.storage_identifier
         seen = []
@@ -401,6 +409,7 @@ class TestSQLiteVecMetricTable:
                 vocabulary_id="SNOMED",
                 is_standard=True,
                 is_valid=True,
+                concept_class_id="Clinical Finding",
             )
             for i in range(1, n + 1)
         ]
@@ -446,6 +455,7 @@ class TestSQLiteVecVacuum:
             record,
             np.random.default_rng(0).normal(size=(600, 64)),
             classification_column=True,
+            concept_class_column=True,
         )
         backend.rebuild_index(model_name=MODEL_NAME, index_config=FlatIndexConfig(), **kwargs)
         return backend
@@ -472,7 +482,9 @@ class TestSQLiteVecVacuum:
         ids = list(range(1, n + 1))
         backend.upsert_embeddings(
             model_name=MODEL_NAME,
-            records=[ConceptEmbeddingRecord(i, "Condition", "SNOMED", True, True) for i in ids],
+            records=[ConceptEmbeddingRecord(
+                i, "Condition", "SNOMED", True, True, concept_class_id="Clinical Finding"
+            ) for i in ids],
             embeddings=np.random.default_rng(0).normal(size=(len(ids), 64)).astype(np.float32),
         )
         return ids

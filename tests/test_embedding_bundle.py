@@ -44,6 +44,7 @@ def _populate(
             vocabulary_id="RxNorm",
             is_standard=True,
             is_valid=True,
+            concept_class_id="Clinical Finding",
         )
         for i in ids
     ]
@@ -386,46 +387,20 @@ def _bundle(tmp_path) -> Path:
     return bundle_path
 
 
-def _as_v1(bundle_path: Path, *, metric_type: str, index_config: dict | None = None) -> None:
-    """Rewrite a bundle's attributes the way schema version 1 wrote them."""
-    with h5py.File(bundle_path, "a") as f:
-        f.attrs[embedding_bundle.ATTR_SCHEMA_VERSION] = 1
-        f.attrs[embedding_bundle.ATTR_V1_METRIC_TYPE] = metric_type
-        if index_config is not None:
-            f.attrs[embedding_bundle.ATTR_INDEX_CONFIG] = json.dumps(index_config)
-
-
-_HNSW_L2 = {
-    "index_type": "hnsw",
-    "metric_type": "l2",
-    "num_neighbors": 32,
-    "ef_search": 16,
-    "ef_construction": 64,
-}
-
-
 @pytest.mark.unit
 class TestBundleSchemaVersions:
-    def test_version_3_bundle_without_the_flag_raises(self, tmp_path):
+    def test_bundle_without_the_classification_flag_raises(self, tmp_path):
         bundle_path = _bundle(tmp_path)
         with h5py.File(bundle_path, "a") as f:
             del f[embedding_bundle.IS_CLASSIFICATION]
         with pytest.raises(embedding_bundle.BundleCorruptionError, match="is_classification"):
             embedding_bundle.import_bundle(backend=make_svec_backend(), h5_path=bundle_path)
 
-    def test_version_1_hnsw_bundle_with_mismatching_metric_raises(self, tmp_path):
-        bundle_path = _bundle(tmp_path)
-        _as_v1(bundle_path, metric_type=MetricType.COSINE.value, index_config=_HNSW_L2)
-        with pytest.raises(
-            embedding_bundle.BundleCorruptionError, match=f"built for '{MetricType.L2.value}'"
-        ):
-            embedding_bundle.import_bundle(backend=make_svec_backend(), h5_path=bundle_path)
-
-    def test_version_1_bundle_without_metric_raises(self, tmp_path):
+    def test_bundle_without_the_concept_classes_raises(self, tmp_path):
         bundle_path = _bundle(tmp_path)
         with h5py.File(bundle_path, "a") as f:
-            f.attrs[embedding_bundle.ATTR_SCHEMA_VERSION] = 1
-        with pytest.raises(embedding_bundle.BundleCorruptionError, match="metric_type"):
+            del f[embedding_bundle.CONCEPT_CLASS_IDS]
+        with pytest.raises(embedding_bundle.BundleCorruptionError, match="concept_class_ids"):
             embedding_bundle.import_bundle(backend=make_svec_backend(), h5_path=bundle_path)
 
     def test_missing_schema_version_raises(self, tmp_path):
@@ -435,11 +410,14 @@ class TestBundleSchemaVersions:
         with pytest.raises(embedding_bundle.BundleCorruptionError, match="schema_version"):
             embedding_bundle.import_bundle(backend=make_svec_backend(), h5_path=bundle_path)
 
-    def test_unsupported_schema_version_raises(self, tmp_path):
+    @pytest.mark.parametrize("version", [1, 2, 3, 5])
+    def test_other_schema_versions_raise(self, tmp_path, version):
         bundle_path = _bundle(tmp_path)
         with h5py.File(bundle_path, "a") as f:
-            f.attrs[embedding_bundle.ATTR_SCHEMA_VERSION] = 4
-        with pytest.raises(embedding_bundle.UnsupportedBundleVersionError, match="version 4"):
+            f.attrs[embedding_bundle.ATTR_SCHEMA_VERSION] = version
+        with pytest.raises(
+            embedding_bundle.UnsupportedBundleVersionError, match=f"version {version} is not"
+        ):
             embedding_bundle.import_bundle(backend=make_svec_backend(), h5_path=bundle_path)
 
 

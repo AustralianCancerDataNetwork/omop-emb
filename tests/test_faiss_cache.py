@@ -22,7 +22,7 @@ from omop_emb.utils.errors import UnsupportedIndexConfigError
 
 from .conftest import make_svec_backend, populate
 
-pytest.importorskip("faiss", reason="faiss-cpu not installed")
+pytestmark = pytest.mark.faiss
 
 # ---------------------------------------------------------------------------
 # Shared test data
@@ -88,9 +88,6 @@ def _build_faiss(
 # ---------------------------------------------------------------------------
 # COSINE metric correctness
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.unit
 class TestCosineCorrectness:
     """FAISS COSINE path: inner product → cosine distance → similarity."""
 
@@ -167,9 +164,6 @@ class TestCosineCorrectness:
 # ---------------------------------------------------------------------------
 # L2 metric correctness
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.unit
 class TestL2Correctness:
     """FAISS L2 path: squared distance → sqrt → true L2 → similarity."""
 
@@ -200,9 +194,6 @@ class TestL2Correctness:
 # ---------------------------------------------------------------------------
 # Cross-backend parity: FAISS vs SQLiteVec
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.unit
 class TestCrossBackendParity:
     """FAISS and SQLiteVec must return the same cosine similarity scores."""
 
@@ -244,9 +235,6 @@ class TestCrossBackendParity:
 # ---------------------------------------------------------------------------
 # Cache identity
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.unit
 class TestIndexCache:
     """Dict-keyed cache: each (metric_type, index_config) gets its own slot."""
 
@@ -291,7 +279,6 @@ class TestIndexCache:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.unit
 def test_faiss_orders_ties_after_retrieval(tmp_path, monkeypatch):
     backend = make_svec_backend()
     vectors = np.repeat(_COSINE_QUERY, len(_COSINE_RECORDS), axis=0)
@@ -317,7 +304,6 @@ def test_faiss_orders_ties_after_retrieval(tmp_path, monkeypatch):
     assert all(match.similarity == matches[0].similarity for match in matches)
 
 
-@pytest.mark.unit
 def test_interface_rejects_exhaustive_search_on_a_fresh_faiss_hnsw_cache(tmp_path):
     backend = make_svec_backend()
     populate(backend, _COSINE_RECORDS, _COSINE_VECS, model_name=_MODEL)
@@ -339,7 +325,6 @@ def test_interface_rejects_exhaustive_search_on_a_fresh_faiss_hnsw_cache(tmp_pat
         )
 
 
-@pytest.mark.unit
 class TestHNSWEfSearch:
     """efSearch from HNSWIndexConfig is applied to the loaded index."""
 
@@ -375,7 +360,6 @@ class TestHNSWEfSearch:
         assert inner.hnsw.efSearch == 64
 
 
-@pytest.mark.unit
 class TestCrossMachineCacheReuse:
     """A FAISS cache built on one backend, shipped alongside its export
     bundle, must validate as fresh once the bundle is imported into a
@@ -404,9 +388,6 @@ class TestCrossMachineCacheReuse:
 # ---------------------------------------------------------------------------
 # Pre-filtering correctness (live backend query, no metadata.npz)
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.unit
 class TestConceptFilterPrefiltering:
     """concept_filter must restrict the FAISS traversal itself (pre-filter),
     not just narrow an unfiltered top-k after the fact (post-filter)."""
@@ -498,9 +479,6 @@ class TestConceptFilterPrefiltering:
 # ---------------------------------------------------------------------------
 # metadata.npz removal
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.unit
 class TestNoMetadataNpz:
     """build_from_backend() must no longer write a metadata.npz file."""
 
@@ -515,9 +493,6 @@ class TestNoMetadataNpz:
 # ---------------------------------------------------------------------------
 # Staleness after upsert
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.unit
 class TestStalenessAfterUpsert:
     """A cache built before new embeddings are upserted must go stale."""
 

@@ -15,7 +15,7 @@ from oa_configurator import (
     StackConfig,
 )
 from sqlalchemy import event, text
-from sqlalchemy.exc import InternalError, OperationalError
+from sqlalchemy.exc import DBAPIError
 
 from omop_emb.backends import (
     EmbeddingStoreReader,
@@ -81,42 +81,38 @@ def _populate(store):
     return store
 
 
+@pytest.fixture
+def populated_store(vector_store):
+    return _populate(vector_store)
+
+
 def _same_database_stores(path, second_path=None):
+    """Two stores, each resolved from a stack of its own, over *path* and *second_path*.
+
+    One stack cannot hold two entries on one SQLite file, but two config files
+    can, and the shared registry is the guard that still sees both.
+    """
     second_path = second_path or path
-    if str(second_path) == str(path):
-        connections = {
-            "shared": ConnectionConfig(dialect=Dialect.SQLITE, database_name=str(path)),
-        }
-        store_connections = {"store_a": "shared", "store_b": "shared"}
-    else:
-        connections = {
-            "store_a_connection": ConnectionConfig(dialect=Dialect.SQLITE, database_name=str(path)),
-            "store_b_connection": ConnectionConfig(
-                dialect=Dialect.SQLITE, database_name=str(second_path)
-            ),
-        }
-        store_connections = {
-            "store_a": "store_a_connection",
-            "store_b": "store_b_connection",
-        }
-    config = StackConfig.for_session(
-        connections=connections,
-        databases={
-            name: GenericDatabaseConfig(connection=connection)
-            for name, connection in store_connections.items()
-        },
-    )
-    resolver = Resolver(config)
-    return resolver, tuple(
-        ResolvedVectorStore(
-            name=name,
-            backend_type=BackendType.SQLITEVEC.value,
-            database=resolver.resolve_database(name),
-            faiss_cache_dir=None,
-            configuration={},
+    stores = []
+    for name, database_path in (("store_a", path), ("store_b", second_path)):
+        config = StackConfig.for_session(
+            connections={
+                "connection": ConnectionConfig(
+                    dialect=Dialect.SQLITE, database_name=str(database_path)
+                )
+            },
+            databases={name: GenericDatabaseConfig(connection="connection")},
         )
-        for name in ("store_a", "store_b")
-    )
+        stores.append(
+            ResolvedVectorStore(
+                name=name,
+                backend_type=BackendType.SQLITEVEC.value,
+                database=Resolver(config).resolve_database(name),
+                faiss_cache_dir=None,
+                configuration={},
+            )
+        )
+    return tuple(stores)
 
 
 def test_every_public_backend_member_is_classified_exactly_once():
@@ -165,17 +161,8 @@ def test_every_concrete_backend_override_of_a_write_method_stays_classified_as_a
             )
 
 
-def test_reader_rejects_every_write(tmp_path):
-    store = sqlite_resolved_vector_store(str(tmp_path / "test.db"))
-    with open_vector_store_writer(store) as writer:
-        writer.register_model(
-            model_name=_MODEL,
-            provider_type="ollama",
-            index_config=FlatIndexConfig(),
-            dimensions=EMBEDDING_DIM,
-        )
-
-    with open_vector_store_reader(store) as reader:
+def test_reader_rejects_every_write(populated_store):
+    with open_vector_store_reader(populated_store) as reader:
         backend = reader
         assert isinstance(backend, EmbeddingBackend)
         with pytest.raises(ReadOnlyStoreError):
@@ -193,12 +180,13 @@ def test_reader_rejects_every_write(tmp_path):
         assert [record.model_name for record in reader.get_registered_models()] == [_MODEL]
 
 
+@pytest.mark.sqlitevec
 @pytest.mark.parametrize("use_path_alias", [False, True])
 def test_one_store_per_model_on_same_sqlite_file(tmp_path, use_path_alias):
     real_path = tmp_path / "shared.db"
     alias_path = tmp_path / "alias.db"
     second_path = alias_path if use_path_alias else real_path
-    _, (store_a, store_b) = _same_database_stores(real_path, second_path)
+    store_a, store_b = _same_database_stores(real_path, second_path)
     with open_vector_store_writer(store_a) as first:
         record_a = first.register_model(
             model_name=_MODEL,
@@ -245,8 +233,9 @@ def test_one_store_per_model_on_same_sqlite_file(tmp_path, use_path_alias):
         )
 
 
+@pytest.mark.sqlitevec
 def test_same_model_can_register_in_different_sqlite_databases(tmp_path):
-    _, (store_a, store_b) = _same_database_stores(tmp_path / "store-a.db", tmp_path / "store-b.db")
+    store_a, store_b = _same_database_stores(tmp_path / "store-a.db", tmp_path / "store-b.db")
     with open_vector_store_writer(store_a) as first, open_vector_store_writer(store_b) as second:
         record_a = first.register_model(
             model_name=_MODEL,
@@ -263,8 +252,9 @@ def test_same_model_can_register_in_different_sqlite_databases(tmp_path):
         assert record_a.storage_identifier != record_b.storage_identifier
 
 
+@pytest.mark.sqlitevec
 def test_concurrent_cross_store_registration_on_sqlite_has_one_winner(tmp_path):
-    _, (store_a, store_b) = _same_database_stores(tmp_path / "concurrent.db")
+    store_a, store_b = _same_database_stores(tmp_path / "concurrent.db")
     # Initialize the shared registry before the concurrent registration calls.
     with open_vector_store_writer(store_a) as first, open_vector_store_writer(store_b) as second:
 
@@ -291,10 +281,11 @@ def test_concurrent_cross_store_registration_on_sqlite_has_one_winner(tmp_path):
     assert str(conflicts[0]).startswith(f"Model '{_MODEL}' is already registered by vector store '")
 
 
+@pytest.mark.sqlitevec
 def test_prerelease_registry_without_model_unique_constraint_still_refuses_second_store(tmp_path):
     import sqlalchemy as sa
 
-    _, (store_a, store_b) = _same_database_stores(tmp_path / "prerelease.db")
+    store_a, store_b = _same_database_stores(tmp_path / "prerelease.db")
     with open_vector_store_writer(store_a) as writer:
         engine = writer.emb_engine
         table = table_for(ModelRegistry).to_metadata(sa.MetaData())
@@ -326,10 +317,11 @@ def test_prerelease_registry_without_model_unique_constraint_still_refuses_secon
         )
 
 
+@pytest.mark.sqlitevec
 def test_register_model_does_not_read_active_config(tmp_path, monkeypatch):
     import oa_configurator
 
-    _, (store_a, _) = _same_database_stores(tmp_path / "without-config.db")
+    store_a, _ = _same_database_stores(tmp_path / "without-config.db")
 
     def no_active_config(cls):
         raise FileNotFoundError("no active config")
@@ -405,13 +397,13 @@ def _assert_every_read_works_without_mutating_sql(store) -> None:
     )
 
 
-def test_reader_runs_every_read_without_mutating_sql(tmp_path):
-    _assert_every_read_works_without_mutating_sql(_populated_store(tmp_path))
+def test_reader_runs_every_read_without_mutating_sql(populated_store):
+    _assert_every_read_works_without_mutating_sql(populated_store)
 
 
 @pytest.mark.parametrize("mode", list(SearchMode))
-def test_flat_reader_returns_a_definitively_short_row_in_either_mode(tmp_path, mode):
-    with open_vector_store_reader(_populated_store(tmp_path)) as reader:
+def test_flat_reader_returns_a_definitively_short_row_in_either_mode(populated_store, mode):
+    with open_vector_store_reader(populated_store) as reader:
         results = reader.get_nearest_concepts(
             model_name=_MODEL,
             metric_type=MetricType.COSINE,
@@ -425,17 +417,20 @@ def test_flat_reader_returns_a_definitively_short_row_in_either_mode(tmp_path, m
     assert [match.concept_id for match in results[0]] == [HYPERTENSION_ID]
 
 
-def test_reader_connection_refuses_writes_at_database_level(tmp_path):
-    """Writes that bypass @writes still fail: the connection itself is query-only."""
-    store = _populated_store(tmp_path)
-    with open_vector_store_reader(store) as reader:
+def test_reader_connection_refuses_writes_at_database_level(populated_store):
+    """Writes that bypass @writes still fail: the connection itself is read-only."""
+    with open_vector_store_reader(populated_store) as reader:
         engine = engine_of(reader)
-        with engine.begin() as connection, pytest.raises(OperationalError, match="readonly"):
-            connection.execute(text("CREATE TEMPORARY TABLE _probe (id INTEGER)"))
+        with (
+            engine.connect() as connection,
+            pytest.raises(DBAPIError, match=r"read-?only"),
+        ):
+            connection.execute(text("CREATE TABLE _probe (id INTEGER)"))
+            connection.commit()
 
 
+@pytest.mark.faiss
 def test_export_and_faiss_build_run_on_a_reader(tmp_path):
-    pytest.importorskip("faiss")
     from omop_emb.storage.faiss import FAISSCache
 
     store = _populated_store(tmp_path)
@@ -449,8 +444,7 @@ def test_export_and_faiss_build_run_on_a_reader(tmp_path):
     assert cache.faiss_path(MetricType.COSINE, FlatIndexConfig()).exists()
 
 
-@pytest.mark.postgresql
-@pytest.mark.db_dialect
+@pytest.mark.pgvector
 def test_only_the_writer_attaches_the_vector_extension_hook(pg_db, monkeypatch):
     from oa_configurator import ResolvedVectorStore
 
@@ -479,8 +473,7 @@ def test_only_the_writer_attaches_the_vector_extension_hook(pg_db, monkeypatch):
     assert calls
 
 
-@pytest.mark.postgresql
-@pytest.mark.db_dialect
+@pytest.mark.pgvector
 def test_one_model_name_is_unique_across_schemas_in_one_postgres_database(pg_db):
     """The registry is shared across schemas in one physical database."""
     import sqlalchemy as sa
@@ -567,6 +560,7 @@ def test_one_model_name_is_unique_across_schemas_in_one_postgres_database(pg_db)
                         writer.delete_model(model_name=_MODEL)
 
 
+@pytest.mark.pgvector
 def test_one_store_per_model_on_one_postgres_registry(pg_db):
     """A shared registry gives one vector store ownership of each model name."""
     import sqlalchemy as sa
@@ -653,40 +647,3 @@ def test_one_store_per_model_on_one_postgres_registry(pg_db):
                 with open_vector_store_writer(store) as writer:
                     if writer.get_registered_model(model_name=_MODEL) is not None:
                         writer.delete_model(model_name=_MODEL)
-
-
-@pytest.mark.postgresql
-@pytest.mark.db_dialect
-class TestPostgresReader:
-    @pytest.fixture
-    def store(self, pg_db):
-        from oa_configurator import ResolvedVectorStore
-
-        from omop_emb.backends.embedding_table import EmbeddingTableBase
-
-        store = _populate(
-            ResolvedVectorStore(
-                name="default",
-                backend_type=BackendType.PGVECTOR.value,
-                database=pg_db.resolved,
-                faiss_cache_dir=None,
-                configuration={},
-            )
-        )
-        yield store
-        with open_vector_store_writer(store) as writer:
-            writer.delete_model(model_name=_MODEL)
-        EmbeddingTableBase.metadata.clear()
-        EmbeddingTableBase.registry._class_registry.clear()
-
-    def test_every_read_works_on_a_read_only_connection(self, store):
-        _assert_every_read_works_without_mutating_sql(store)
-
-    def test_connection_refuses_writes_at_database_level(self, store):
-        with open_vector_store_reader(store) as reader:
-            engine = engine_of(reader)
-            with (
-                engine.begin() as connection,
-                pytest.raises(InternalError, match="read-only transaction"),
-            ):
-                connection.execute(text("CREATE TEMPORARY TABLE _probe (id INTEGER)"))

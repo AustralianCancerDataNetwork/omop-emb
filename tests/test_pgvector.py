@@ -14,11 +14,6 @@ from typing import Any, ClassVar
 
 import numpy as np
 import pytest
-
-from tests.conftest import registered_model
-
-pytest.importorskip("pgvector", reason="omop-emb[pgvector] not installed: skipping pgvector tests")
-
 import sqlalchemy as sa
 from oa_configurator import Role, physical_schema_of, qualified
 from oa_configurator.testing import resolve_with_role_schemas, scoped_test_schema
@@ -40,6 +35,7 @@ from omop_emb.model_registry import ModelRegistry, RegistryManager, registry_rea
 from omop_emb.model_registry.model_registry_orm import resolve_registry_physical_schema
 from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
 from omop_emb.utils.errors import UnsupportedIndexConfigError
+from tests.conftest import registered_model
 
 from .conftest import (
     CONCEPT_EMBEDDINGS,
@@ -59,7 +55,6 @@ from .shared_backend_tests import SharedBackendTests
 
 
 @pytest.mark.pgvector
-@pytest.mark.integration
 class TestPGVectorBackend(SharedBackendTests):
     """Runs the full shared suite against a pgvector backend."""
 
@@ -148,7 +143,6 @@ def _favor_parallel_scan(conn):
 
 
 @pytest.mark.pgvector
-@pytest.mark.integration
 class TestPGVectorHNSWBackend:
     """pgvector-specific HNSW index behaviour."""
 
@@ -431,8 +425,7 @@ class TestPGVectorHNSWBackend:
         self, pg_backend: PGVectorEmbeddingBackend, filtered: bool
     ):
         """Where pgvector supports it, the HNSW scan is iterative and rows come back ordered by similarity."""
-        if not pg_backend._supports_iterative_scan:
-            pytest.skip("pgvector below 0.8.0")
+        assert pg_backend._supports_iterative_scan, "this test needs pgvector 0.8.0 or later"
         upsert_all(pg_backend)
         pg_backend.rebuild_index(model_name=MODEL_NAME, index_config=self.HNSW_CONFIG)
 
@@ -459,8 +452,7 @@ class TestPGVectorHNSWBackend:
         self, pg_backend: PGVectorEmbeddingBackend
     ):
         """A configured scan cap is applied with SET LOCAL, and an unset one leaves the server default."""
-        if not pg_backend._supports_iterative_scan:
-            pytest.skip("pgvector below 0.8.0")
+        assert pg_backend._supports_iterative_scan, "this test needs pgvector 0.8.0 or later"
         upsert_all(pg_backend)
         pg_backend.rebuild_index(model_name=MODEL_NAME, index_config=self.HNSW_CONFIG)
 
@@ -546,7 +538,6 @@ class TestPGVectorHNSWBackend:
 
 
 @pytest.mark.pgvector
-@pytest.mark.integration
 def test_long_provider_model_variants_have_independent_tables_and_indexes(
     pg_backend: PGVectorEmbeddingBackend,
 ):
@@ -607,7 +598,6 @@ def test_long_provider_model_variants_have_independent_tables_and_indexes(
 
 
 @pytest.mark.pgvector
-@pytest.mark.integration
 class TestPGVectorNonDefaultSchema:
     """Every method here defaulted to the public schema in existing coverage,
     so a bug that silently ignored schema_translate_map would still pass
@@ -686,7 +676,6 @@ class TestPGVectorNonDefaultSchema:
 
 
 @pytest.mark.pgvector
-@pytest.mark.integration
 def test_single_upsert_call_exceeds_the_bind_parameter_limit(pg_backend: PGVectorEmbeddingBackend):
     """12,000 rows x 6 columns is past PostgreSQL's 65,535 bind parameters for one statement."""
     from omop_emb.backends.embedding_table import ConceptEmbeddingRecord
@@ -717,7 +706,6 @@ def test_single_upsert_call_exceeds_the_bind_parameter_limit(pg_backend: PGVecto
 
 
 @pytest.mark.pgvector
-@pytest.mark.integration
 class TestPGVectorPrecision:
     """Storage and index precision on pgvector."""
 
@@ -920,7 +908,6 @@ class TestPGVectorPrecision:
     def test_bundle_round_trip_keeps_half_storage(
         self, pg_backend: PGVectorEmbeddingBackend, tmp_path
     ):
-        pytest.importorskip("h5py", reason="h5py not installed")
         from omop_emb.storage import embedding_bundle
 
         pg_backend.register_model(
@@ -946,7 +933,6 @@ class TestPGVectorPrecision:
 
 
 @pytest.mark.pgvector
-@pytest.mark.integration
 class TestPGVectorPartialIndexes:
     """Per-domain partial HNSW indexes built next to the global index."""
 
@@ -1165,7 +1151,6 @@ class TestPGVectorPartialIndexes:
 
 
 @pytest.mark.pgvector
-@pytest.mark.integration
 class TestPGVectorPartialIndexRouting:
     """The index the planner chooses for each kind of domain filter.
 

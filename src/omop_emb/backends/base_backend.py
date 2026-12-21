@@ -32,6 +32,7 @@ from omop_emb.config import (
     BackendType,
     IndexType,
     MetricType,
+    SearchMode,
     VectorPrecision,
     parse_backend_type,
 )
@@ -81,6 +82,15 @@ def writes[B: EmbeddingBackend, **P, R](
 
     vars(wrapper)["__omop_emb_writes__"] = True
     return wrapper
+
+
+def sort_nearest_concept_matches(
+    rows: Sequence[Sequence[NearestConceptMatch]],
+) -> tuple[tuple[NearestConceptMatch, ...], ...]:
+    """Put returned matches in canonical order without changing cutoff membership."""
+    return tuple(
+        tuple(sorted(row, key=lambda match: (-match.similarity, match.concept_id))) for row in rows
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -154,6 +164,7 @@ class EmbeddingStoreReader(Protocol):
         query_embeddings: EmbeddingArray,
         concept_filter: EmbeddingConceptFilter | None = None,
         k: int = ...,
+        search_mode: SearchMode = SearchMode.APPROXIMATE,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]: ...
 
     def physical_indexes(self, model_name: str) -> tuple[str, ...]: ...
@@ -1068,6 +1079,7 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
         query_embeddings: EmbeddingArray,
         concept_filter: EmbeddingConceptFilter | None = None,
         k: int = DEFAULT_K_NEAREST,
+        search_mode: SearchMode = SearchMode.APPROXIMATE,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         """Find the nearest stored concepts for one or more query vectors.
 
@@ -1082,17 +1094,27 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
             Array of shape ``(Q, D)`` where ``Q`` is the number of queries and
             ``D`` is the registered dimensionality. Converted to float32.
         concept_filter : EmbeddingConceptFilter, optional
-            Constraints applied during retrieval (domain, vocabulary, standard
-            flag, concept ID allowlist, result limit).
+            Constraints on eligible concepts, including domain, vocabulary,
+            status and allowed concept IDs.
         k : int
             Maximum number of results per query. Default ``10``.
+        search_mode : SearchMode, optional
+            Defaults to ``APPROXIMATE``, allowing an approximate index to
+            select the matches. ``EXHAUSTIVE`` evaluates every eligible
+            vector. FLAT indexes and filtered DuckDB queries are always
+            exhaustive.
 
         Returns
         -------
         tuple[tuple[NearestConceptMatch, ...], ...]
             Shape ``(Q, <=K)``. Outer tuple is one entry per query vector;
-            inner tuple contains up to ``k`` matches ordered by similarity
-            descending.
+            inner tuple contains up to ``k`` matches ordered by descending
+            similarity and ascending concept ID for ties. On an exhaustive
+            path, a short row means fewer than ``k`` stored concepts meet the
+            filter. On an approximate path, more eligible concepts may exist.
+            Exhaustive pgvector and DuckDB queries select the lowest concept
+            IDs at a distance tie across the cutoff. Approximate indexes
+            choose which tied matches reach the cutoff.
 
         Raises
         ------
@@ -1100,16 +1122,23 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
             If ``query_embeddings`` is not 2-D, has the wrong dimensionality or
             contains NaN or infinite values, or the metric is incompatible
             with the model.
+        UnsupportedIndexConfigError
+            If the store cannot use the requested search mode.
         """
         record = self._registered_record(model_name)
         self._check_query_metric(record, metric_type)
-        return self._get_nearest_concepts_impl(
+        self.capabilities.index(record.index_config.index_type).validate_search_mode(
+            record.index_config, search_mode, backend=self.backend_name
+        )
+        rows = self._get_nearest_concepts_impl(
             model_record=record,
             metric_type=metric_type,
             query_embeddings=as_embedding_array(query_embeddings, record.dimensions),
             concept_filter=concept_filter,
             k=k,
+            search_mode=search_mode,
         )
+        return sort_nearest_concept_matches(rows)
 
     @abstractmethod
     def _get_nearest_concepts_impl(
@@ -1120,6 +1149,7 @@ class EmbeddingBackend[TEmbeddingTable](EmbeddingStoreReader, ABC):
         query_embeddings: EmbeddingArray,
         concept_filter: EmbeddingConceptFilter | None = None,
         k: int = DEFAULT_K_NEAREST,
+        search_mode: SearchMode = SearchMode.APPROXIMATE,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]: ...
 
     # ------------------------------------------------------------------

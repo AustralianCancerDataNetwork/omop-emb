@@ -37,6 +37,7 @@ from omop_emb.config import (
     IndexType,
     MetricType,
     OmopEmbConfig,
+    SearchMode,
 )
 from omop_emb.model_registry import ensure_registry_table, registry_writer_engine
 from omop_emb.model_registry.model_registry_types import EmbeddingModelRecord
@@ -384,6 +385,7 @@ class FakeStoreReader(EmbeddingStoreReader):
         query_embeddings: EmbeddingArray,
         concept_filter: EmbeddingConceptFilter | None = None,
         k: int = 10,
+        search_mode: SearchMode = SearchMode.APPROXIMATE,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         raise NotImplementedError
 

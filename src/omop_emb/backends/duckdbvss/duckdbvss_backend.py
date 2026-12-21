@@ -53,7 +53,7 @@ from omop_emb.backends.duckdbvss.duckdbvss_sql import (
 from omop_emb.backends.embedding_table import DuckDBVSSEmbeddingTable
 from omop_emb.backends.index_config import HNSWIndexConfig, IndexConfig
 from omop_emb.backends.index_naming import IndexNames
-from omop_emb.config import BackendType, IndexType, MetricType, VectorPrecision
+from omop_emb.config import BackendType, IndexType, MetricType, SearchMode, VectorPrecision
 from omop_emb.model_registry import EmbeddingModelRecord
 from omop_emb.utils.embedding_utils import (
     EmbeddingArray,
@@ -122,7 +122,7 @@ class DuckDBVSSEmbeddingBackend(EmbeddingBackend[type[DuckDBVSSEmbeddingTable]])
 
     A filtered KNN query against an HNSW-indexed table always exact-scans
     the filtered rows instead of using the index (see
-    ``duckdbvss_sql._build_filtered_exact_scan_stmt``): DuckDB's built-in
+    ``duckdbvss_sql._build_knn_stmt``): DuckDB's built-in
     ``vss`` extension returns too few rows, often zero, on filtered queries
     regardless of ``ef_search``, with no tunable fix.
 
@@ -145,6 +145,7 @@ class DuckDBVSSEmbeddingBackend(EmbeddingBackend[type[DuckDBVSSEmbeddingTable]])
             IndexType.FLAT: IndexCapabilities(metrics=(MetricType.L2, MetricType.COSINE)),
             IndexType.HNSW: IndexCapabilities(
                 metrics=(MetricType.L2, MetricType.COSINE),
+                exhaustive_search=True,
                 precisions=(VectorPrecision.FLOAT32,),
             ),
         },
@@ -326,14 +327,18 @@ class DuckDBVSSEmbeddingBackend(EmbeddingBackend[type[DuckDBVSSEmbeddingTable]])
         query_embeddings: EmbeddingArray,
         concept_filter: EmbeddingConceptFilter | None = None,
         k: int = EmbeddingBackend.DEFAULT_K_NEAREST,
+        search_mode: SearchMode = SearchMode.APPROXIMATE,
     ) -> tuple[tuple[NearestConceptMatch, ...], ...]:
         table = self._storage_table(model_record)
+        index_config = model_record.index_config
 
         with self.emb_session_factory() as session:
-            if isinstance(model_record.index_config, HNSWIndexConfig):
-                session.execute(
-                    text(f"SET hnsw_ef_search = {int(model_record.index_config.ef_search)}")
-                )
+            if (
+                search_mode == SearchMode.APPROXIMATE
+                and concept_filter is None
+                and isinstance(index_config, HNSWIndexConfig)
+            ):
+                session.execute(text(f"SET hnsw_ef_search = {int(index_config.ef_search)}"))
 
             batches = query_knn_batch(
                 session=session,
@@ -343,7 +348,8 @@ class DuckDBVSSEmbeddingBackend(EmbeddingBackend[type[DuckDBVSSEmbeddingTable]])
                 k=k,
                 dimensions=model_record.dimensions,
                 concept_filter=concept_filter,
-                exact_scan_if_filtered=isinstance(model_record.index_config, HNSWIndexConfig),
+                has_approximate_index=index_config.is_approximate,
+                search_mode=search_mode,
             )
 
         results = [

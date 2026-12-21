@@ -17,7 +17,7 @@ from omop_emb.backends.embedding_table import PGEmbeddingTable
 from omop_emb.backends.index_config import HNSWIndexConfig
 from omop_emb.backends.pgvector import PGVectorEmbeddingBackend
 from omop_emb.backends.pgvector.pg_sql import get_distance, query_nearest_concept_ids
-from omop_emb.config import BackendType, MetricType, OmopEmbConfig, VectorPrecision
+from omop_emb.config import BackendType, MetricType, OmopEmbConfig, SearchMode, VectorPrecision
 from omop_emb.model_registry import EmbeddingModelRecord
 from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
 
@@ -110,10 +110,12 @@ class Store:
                 concept_filter=concept_filter,
                 over_half_cast=config is not None and config.casts_storage(self.storage_precision),
                 inline_single_domain=self.inlines_single_domain,
+                has_approximate_index=self.record.index_config.is_approximate,
             )
             elapsed = (time.perf_counter() - started) * 1000
             ordered = sorted(
-                ((int(r.concept_id), float(r.distance)) for r in rows), key=lambda p: p[1]
+                ((int(r.concept_id), float(r.distance)) for r in rows),
+                key=lambda pair: (pair[1], pair[0]),
             )
             return ordered, elapsed
 
@@ -123,10 +125,15 @@ class Store:
         """The exact nearest concepts, by a scan of every row that passes the filter."""
         with Session(self.engine) as session:
             session.execute(text("SET LOCAL transaction_read_only = on"))
-            session.execute(text("SET LOCAL enable_indexscan = off"))
-            session.execute(text("SET LOCAL enable_bitmapscan = off"))
             rows = query_nearest_concept_ids(
-                session, self.table, vector, self.metric, k, concept_filter=concept_filter
+                session,
+                self.table,
+                vector,
+                self.metric,
+                k,
+                concept_filter=concept_filter,
+                has_approximate_index=self.record.index_config.is_approximate,
+                search_mode=SearchMode.EXHAUSTIVE,
             )
             return [(int(r.concept_id), float(r.distance)) for r in rows]
 

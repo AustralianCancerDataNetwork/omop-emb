@@ -146,6 +146,7 @@ reader = EmbeddingReaderInterface(
 
 ```python
 import numpy as np
+from omop_emb import SearchMode
 from omop_emb.utils.embedding_utils import EmbeddingConceptFilter
 
 query_vec = np.array([[...]], dtype=np.float32)  # shape (Q, D)
@@ -153,6 +154,7 @@ query_vec = np.array([[...]], dtype=np.float32)  # shape (Q, D)
 results = reader.get_nearest_concepts(
     query_embedding=query_vec,
     k=10,
+    search_mode=SearchMode.EXHAUSTIVE,
     concept_filter=EmbeddingConceptFilter(
         require_standard=True,
         domains=("Condition", "Drug"),
@@ -163,6 +165,10 @@ results = reader.get_nearest_concepts(
 ```
 
 Embedding arrays are `EmbeddingArray`s: 2-D arrays of shape `(N, D)`, with one vector per row and `D` the model's dimensionality. Every entry point (upsert, backend and FAISS queries, embedding-model output) converts them to float32 and raises `ValueError` for a 1-D array, a wrong width, or NaN or infinite values. A single query vector must be passed as a one-row matrix, for example `vector[None, :]`.
+
+Pass `SearchMode.APPROXIMATE` (the default) to allow an approximate index to select neighbours. A short result may mean the index found only some of the eligible concepts. Pass `SearchMode.EXHAUSTIVE` to evaluate every eligible vector. A short result in exhaustive search means fewer than `k` eligible concepts exist. FLAT indexes and filtered DuckDB queries are always exhaustive. If a fresh FAISS cache serves the query, exhaustive search requires a FLAT FAISS index.
+
+Results are ordered by decreasing similarity, with lower concept IDs first when scores tie. Exhaustive queries in pgvector and DuckDB return the lowest concept IDs when a tie crosses the cutoff. Approximate queries are reproducible for a given index state. Their index chooses which tied concepts reach the cutoff. SQLite's vec0 and FAISS also choose which tied concepts reach the cutoff on their FLAT paths.
 
 ### Query similar concepts
 
@@ -235,7 +241,7 @@ reader = EmbeddingReaderInterface(
 
 ## EmbeddingConceptFilter
 
-`EmbeddingConceptFilter` is an in-database pre-filter applied during KNN search. All filtering happens before the nearest-neighbour step: only matching concepts are candidates. To limit the number of KNN results returned, pass `k` to `get_nearest_concepts`/`get_similar_concepts`.
+`EmbeddingConceptFilter` limits which concepts can appear in the results. An exhaustive search evaluates every eligible concept, while a pgvector HNSW search applies the filter to the candidates retrieved from the index. To limit the number of results returned, pass `k` to `get_nearest_concepts` or `get_similar_concepts`.
 
 ```python
 from omop_emb.utils.embedding_utils import EmbeddingConceptFilter

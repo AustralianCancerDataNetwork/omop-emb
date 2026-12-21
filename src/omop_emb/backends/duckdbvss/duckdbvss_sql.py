@@ -60,7 +60,7 @@ from omop_emb.backends.embedding_table import (
 )
 from omop_emb.backends.index_config import HNSWIndexConfig
 from omop_emb.backends.index_naming import IndexNames
-from omop_emb.config import MetricType
+from omop_emb.config import MetricType, SearchMode
 from omop_emb.model_registry import EmbeddingModelRecord
 from omop_emb.utils.embedding_utils import EmbeddingArray, EmbeddingConceptFilter
 
@@ -266,56 +266,6 @@ def get_distance(
     return getattr(func, func_name)(embedding_col, query_param)
 
 
-def _build_filtered_exact_scan_stmt(
-    embedding_table: type[DuckDBVSSEmbeddingTable],
-    query_vector: list[float],
-    metric_type: MetricType,
-    k: int,
-    dimensions: int,
-    concept_filter: EmbeddingConceptFilter,
-) -> Select:
-    """Exact-scan KNN over only the rows satisfying concept_filter.
-
-    Materializing the filtered rows into a CTE first stops DuckDB's optimizer
-    from rewriting the query into an ``HNSW_INDEX_SCAN``. Without this, the filter
-    is applied after the index already picked its candidates, resulting in less
-    or no rows returned.
-
-    Cost scales with the size of the filtered set.
-
-    Notes
-    -----
-    Alternative: https://duckdb.org/community_extensions/extensions/hnsw_acorn
-
-    """
-    columns = inspect(embedding_table).columns
-    base = select(
-        embedding_table.concept_id,
-        embedding_table.domain_id,
-        embedding_table.vocabulary_id,
-        embedding_table.is_standard,
-        embedding_table.is_valid,
-        getattr(embedding_table, EMBEDDING_COLUMN_NAME),
-    )
-    base = apply_concept_filter_where(base, columns, concept_filter, dialect=Dialect.DUCKDB)
-    filtered = base.cte("filtered_embeddings").prefix_with("MATERIALIZED")
-    distance = get_distance(
-        filtered.c[EMBEDDING_COLUMN_NAME], query_vector, metric_type, dimensions
-    ).label("distance")
-    return (
-        select(
-            filtered.c.concept_id,
-            distance,
-            filtered.c.domain_id,
-            filtered.c.vocabulary_id,
-            filtered.c.is_standard,
-            filtered.c.is_valid,
-        )
-        .order_by(distance)
-        .limit(k)
-    )
-
-
 def _build_knn_stmt(
     embedding_table: type[DuckDBVSSEmbeddingTable],
     query_vector: list[float],
@@ -323,7 +273,9 @@ def _build_knn_stmt(
     k: int,
     dimensions: int,
     concept_filter: EmbeddingConceptFilter | None = None,
-    exact_scan_if_filtered: bool = False,
+    *,
+    has_approximate_index: bool = False,
+    search_mode: SearchMode = SearchMode.APPROXIMATE,
 ) -> Select:
     """Build a single-vector KNN statement. Internal; see :func:`query_knn_batch`.
 
@@ -341,16 +293,12 @@ def _build_knn_stmt(
         The dimensionality of the embedding vectors.
     concept_filter : EmbeddingConceptFilter | None, optional
         If provided, only return neighbors whose concept IDs satisfy this filter.
-    exact_scan_if_filtered : bool, optional
-        If ``True`` and *concept_filter* is provided, route the query through
-        :func:`_build_filtered_exact_scan_stmt` to avoid a DuckDB VSS bug
-        that can return fewer than ``k`` rows on a filtered query with HNSW
-        index.
+    has_approximate_index : bool, optional
+        Whether the embedding table has an approximate index to use or bypass.
+    search_mode : SearchMode, optional
+        Whether an unfiltered query may use the approximate index. Filtered
+        queries are always exhaustive.
     """
-    if concept_filter is not None and exact_scan_if_filtered:
-        return _build_filtered_exact_scan_stmt(
-            embedding_table, query_vector, metric_type, k, dimensions, concept_filter
-        )
     embedding_col = getattr(embedding_table, EMBEDDING_COLUMN_NAME)
     distance = get_distance(embedding_col, query_vector, metric_type, dimensions).label("distance")
     stmt = (
@@ -365,6 +313,12 @@ def _build_knn_stmt(
         .order_by(distance)
         .limit(k)
     )
+    use_approximate_index = (
+        has_approximate_index and concept_filter is None and search_mode == SearchMode.APPROXIMATE
+    )
+    if not use_approximate_index:
+        # VSS only rewrites a distance-only ORDER BY into an HNSW index scan.
+        stmt = stmt.order_by(embedding_table.concept_id)
     if concept_filter is not None:
         stmt = apply_concept_filter_where(
             stmt, inspect(embedding_table).columns, concept_filter, dialect=Dialect.DUCKDB
@@ -380,7 +334,9 @@ def query_knn_batch(
     k: int,
     dimensions: int,
     concept_filter: EmbeddingConceptFilter | None = None,
-    exact_scan_if_filtered: bool = False,
+    *,
+    has_approximate_index: bool = False,
+    search_mode: SearchMode = SearchMode.APPROXIMATE,
 ) -> list[Sequence[Row]]:
     """Run KNN queries against a DuckDB VSS table, one per vector in *query_vectors*.
 
@@ -400,7 +356,8 @@ def query_knn_batch(
             k,
             dimensions,
             concept_filter,
-            exact_scan_if_filtered,
+            has_approximate_index=has_approximate_index,
+            search_mode=search_mode,
         )
         results.append(session.execute(stmt).all())
     return results

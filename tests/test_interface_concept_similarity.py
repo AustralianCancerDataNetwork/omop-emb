@@ -205,7 +205,6 @@ class TestGetSimilarConcepts:
         assert backend.get_nearest_concepts.call_args.kwargs["k"] == 3
 
 
-@pytest.mark.unit
 @pytest.mark.parametrize("mode", list(SearchMode))
 @pytest.mark.parametrize("source", ["vectors", "texts", "concept_ids"])
 def test_interface_passes_search_mode_to_the_store(monkeypatch, source, mode):

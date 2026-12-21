@@ -18,22 +18,9 @@ from .conftest import CONCEPT_EMBEDDINGS, CONCEPT_RECORDS, MODEL_NAME, populate,
 
 @pytest.fixture(
     params=[
-        pytest.param("svec_backend", marks=pytest.mark.unit, id="sqlitevec"),
-        pytest.param(
-            "pg_backend",
-            marks=[
-                pytest.mark.integration,
-                pytest.mark.pgvector,
-                pytest.mark.postgresql,
-                pytest.mark.db_dialect,
-            ],
-            id="pgvector",
-        ),
-        pytest.param(
-            "duckdbvss_backend",
-            marks=[pytest.mark.duckdbvss, pytest.mark.db_dialect],
-            id="duckdbvss",
-        ),
+        pytest.param("svec_backend", marks=pytest.mark.sqlitevec, id="sqlitevec"),
+        pytest.param("pg_backend", marks=pytest.mark.pgvector, id="pgvector"),
+        pytest.param("duckdbvss_backend", marks=pytest.mark.duckdbvss, id="duckdbvss"),
     ],
 )
 def reader(request):
